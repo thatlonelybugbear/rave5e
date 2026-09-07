@@ -2,6 +2,7 @@ const MODULE_ID = 'rave5e';
 const CHANGE_TYPE = 'rave5e';
 const CHANGE_ROWS_FLAG = 'changeRows';
 const STORAGE_KEY_PREFIX = `flags.${MODULE_ID}.changes`;
+const patchedMethods = new WeakMap();
 const OPERATION_OPTIONS = [
 	['add', 'RAVE5E.Editor.Operation.Add', 'RAVE5E.Editor.Operation.AddHint'],
 	['subtract', 'RAVE5E.Editor.Operation.Subtract', 'RAVE5E.Editor.Operation.SubtractHint'],
@@ -89,6 +90,7 @@ Hooks.once('init', () => {
 	registerSettings();
 	patchDnd5eItemPrepareFinalAttributes();
 	patchDnd5eActivityUsageScaling();
+	patchDnd5eRuntimeMessageDocuments();
 	patchActorApplyActiveEffects();
 	patchDnd5eRiderConditions();
 	patchDnd5eAttackConfig();
@@ -99,7 +101,7 @@ Hooks.once('init', () => {
 
 function patchDnd5eActiveEffectAttributions() {
 	const cls = CONFIG.Actor.documentClass;
-	if (!cls?.prototype._prepareActiveEffectAttributions || cls.prototype._rave5eAttributionsPatched) return;
+	if (!cls?.prototype._prepareActiveEffectAttributions || isMethodPatched(cls, '_prepareActiveEffectAttributions')) return;
 	const wrapper = function (wrapped, ...args) {
 		const target = args[0];
 		const attributions = wrapped(...args);
@@ -126,14 +128,14 @@ function patchDnd5eActiveEffectAttributions() {
 	};
 	if (globalThis.libWrapper?.register) {
 		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.Actor.documentClass.prototype._prepareActiveEffectAttributions', wrapper, 'WRAPPER');
-		cls.prototype._rave5eAttributionsPatched = true;
+		markMethodPatched(cls, '_prepareActiveEffectAttributions');
 		return;
 	}
 	const prepareAttributions = cls.prototype._prepareActiveEffectAttributions;
 	cls.prototype._prepareActiveEffectAttributions = function (...args) {
 		return wrapper.call(this, prepareAttributions.bind(this), ...args);
 	};
-	cls.prototype._rave5eAttributionsPatched = true;
+	markMethodPatched(cls, '_prepareActiveEffectAttributions');
 }
 
 Hooks.once('ready', async () => {
@@ -146,12 +148,22 @@ Hooks.once('ready', async () => {
 
 function registerChangeType() {
 	const config = {
+		group: "Bugbear's Den",
 		label: 'RAVE5E.ChangeTypes.conditional',
 		defaultPriority: 20,
 		handler: applyConditionalChange,
 		render: null,
 	};
 	CONFIG.ActiveEffect.changeTypes[CHANGE_TYPE] = config;
+}
+
+function isMethodPatched(cls, method) {
+	return patchedMethods.get(cls)?.has(method) ?? false;
+}
+
+function markMethodPatched(cls, method) {
+	if (!patchedMethods.has(cls)) patchedMethods.set(cls, new Set());
+	patchedMethods.get(cls).add(method);
 }
 
 function registerSettings() {
@@ -200,7 +212,7 @@ async function migrateCompendiumFolders() {
 
 function patchDnd5eItemPrepareFinalAttributes() {
 	const cls = CONFIG.Item.documentClass;
-	if (!cls?.prototype.prepareFinalAttributes || cls.prototype._rave5eConditionalEnchantmentsPatched) return;
+	if (!cls?.prototype.prepareFinalAttributes || isMethodPatched(cls, 'prepareFinalAttributes')) return;
 	const wrapper = function (wrapped, ...args) {
 		const result = wrapped(...args);
 		applyConditionallyAppliedEnchantments(this);
@@ -209,25 +221,34 @@ function patchDnd5eItemPrepareFinalAttributes() {
 	};
 	if (globalThis.libWrapper?.register) {
 		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.Item.documentClass.prototype.prepareFinalAttributes', wrapper, 'WRAPPER');
-		cls.prototype._rave5eConditionalEnchantmentsPatched = true;
+		markMethodPatched(cls, 'prepareFinalAttributes');
 		return;
 	}
 	const prepareFinalAttributes = cls.prototype.prepareFinalAttributes;
 	cls.prototype.prepareFinalAttributes = function (...args) {
 		return wrapper.call(this, prepareFinalAttributes.bind(this), ...args);
 	};
-	cls.prototype._rave5eConditionalEnchantmentsPatched = true;
+	markMethodPatched(cls, 'prepareFinalAttributes');
 }
 
-function applyConditionallyAppliedEnchantments(item, options) {
+function applyConditionallyAppliedEnchantments(item, options = {}) {
 	const overrides = {};
 	const changedActivities = new Set();
 	for (const change of getConditionallyAppliedEnchantments(item, options)) {
 		if (change._rave5eSkipApply) continue;
-		const applied = change.effect.constructor.applyChange(item, change, { replacementData: buildContext(item.actor, { effect: change.effect, item, activity: options?.activity }), modifyTarget: true });
+		const activityId = change.key.match(/^system\.activities\.([^.]+)\.damage\.parts$/)?.[1];
+		if (options.runtimeOnly && activityId && change.type === 'override') {
+			const activity = item.system.activities?.get(activityId);
+			const parts = foundry.utils.deepClone(change.value);
+			activity?.updateSource({ 'damage.includeBase': false, 'damage.parts': parts });
+			if (change._rave5eBase && activity?.damage.parts[0]) activity.damage.parts[0].base = true;
+			if (activity) changedActivities.add(activity);
+			continue;
+		}
+		const applied = change.effect.constructor.applyChange(item, change, { replacementData: buildContext(item.actor, { effect: change.effect, item, activity: options.activity, ammunition: options.ammunition, target: options.target }), modifyTarget: true });
 		Object.assign(overrides, applied);
-		const activityId = change.key.match(/^system\.activities\.([^.]+)\./)?.[1];
-		if (activityId) changedActivities.add(item.system.activities?.get(activityId));
+		const changedActivityId = change.key.match(/^system\.activities\.([^.]+)\./)?.[1];
+		if (changedActivityId) changedActivities.add(item.system.activities?.get(changedActivityId));
 	}
 	foundry.utils.mergeObject(item.overrides, foundry.utils.expandObject(overrides));
 	for (const activity of changedActivities) refreshActivityLabels(activity);
@@ -252,32 +273,37 @@ function patchDnd5eActivityUsageScaling() {
 		if (config?.documentClass && !classes.has(config.documentClass)) classes.set(config.documentClass, type);
 	}
 	for (const [cls, type] of classes) {
-		if (!cls.prototype?._prepareUsageScaling || Object.hasOwn(cls.prototype, '_rave5eRuntimeEnchantmentsPatched')) continue;
+		if (!cls.prototype?._prepareUsageScaling || isMethodPatched(cls, '_prepareUsageScaling')) continue;
 		const wrapper = async function (wrapped, ...args) {
 			const item = args[2];
 			const result = await wrapped(...args);
 			if (item) {
-				applyConditionallyAppliedEnchantments(item, { runtimeOnly: true, activity: item.system.activities?.get(this.id) });
+				const targets = foundry.utils.getProperty(args[1], 'data.flags.dnd5e.targets') ?? [];
+				const target = getTargetActor(targets);
+				const activity = item.system.activities?.get(this.id);
+				applyConditionallyAppliedEnchantments(item, { runtimeOnly: true, activity, target });
+				foundry.utils.setProperty(args[1], `data.flags.${MODULE_ID}.runtimeActivity`, activity.toObject());
+				foundry.utils.setProperty(args[1], `data.flags.${MODULE_ID}.runtimeBaseDamage`, !!activity.damage?.parts?.[0]?.base);
 				item._prepareLabels?.();
 			}
 			return result;
 		};
 		if (globalThis.libWrapper?.register) {
 			globalThis.libWrapper.register(MODULE_ID, `CONFIG.DND5E.activityTypes.${type}.documentClass.prototype._prepareUsageScaling`, wrapper, 'WRAPPER');
-			cls.prototype._rave5eRuntimeEnchantmentsPatched = true;
+			markMethodPatched(cls, '_prepareUsageScaling');
 			continue;
 		}
 		const prepareUsageScaling = cls.prototype._prepareUsageScaling;
 		cls.prototype._prepareUsageScaling = function (...args) {
 			return wrapper.call(this, prepareUsageScaling.bind(this), ...args);
 		};
-		cls.prototype._rave5eRuntimeEnchantmentsPatched = true;
+		markMethodPatched(cls, '_prepareUsageScaling');
 	}
 }
 
 function patchActorApplyActiveEffects() {
 	const cls = CONFIG.Actor.documentClass;
-	if (!cls?.prototype.applyActiveEffects || cls.prototype._rave5eConditionalStatusPatched) return;
+	if (!cls?.prototype.applyActiveEffects || isMethodPatched(cls, 'applyActiveEffects')) return;
 	const wrapper = function (wrapped, ...args) {
 		const phase = args[0];
 		const restored = [];
@@ -303,19 +329,19 @@ function patchActorApplyActiveEffects() {
 	};
 	if (globalThis.libWrapper?.register) {
 		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.Actor.documentClass.prototype.applyActiveEffects', wrapper, 'WRAPPER');
-		cls.prototype._rave5eConditionalStatusPatched = true;
+		markMethodPatched(cls, 'applyActiveEffects');
 		return;
 	}
 	const applyActiveEffects = cls.prototype.applyActiveEffects;
 	cls.prototype.applyActiveEffects = function (...args) {
 		return wrapper.call(this, applyActiveEffects.bind(this), ...args);
 	};
-	cls.prototype._rave5eConditionalStatusPatched = true;
+	markMethodPatched(cls, 'applyActiveEffects');
 }
 
 function patchDnd5eRiderConditions() {
 	const cls = CONFIG.ActiveEffect.documentClass;
-	if (!cls?.prototype.createRiderConditions || cls.prototype._rave5eConditionalRidersPatched) return;
+	if (!cls?.prototype.createRiderConditions || isMethodPatched(cls, 'createRiderConditions')) return;
 	const wrapper = async function (wrapped, ...args) {
 		const created = await wrapped(...args);
 		if (!Array.isArray(created)) return created;
@@ -326,14 +352,14 @@ function patchDnd5eRiderConditions() {
 	};
 	if (globalThis.libWrapper?.register) {
 		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.ActiveEffect.documentClass.prototype.createRiderConditions', wrapper, 'WRAPPER');
-		cls.prototype._rave5eConditionalRidersPatched = true;
+		markMethodPatched(cls, 'createRiderConditions');
 		return;
 	}
 	const createRiderConditions = cls.prototype.createRiderConditions;
 	cls.prototype.createRiderConditions = function (...args) {
 		return wrapper.call(this, createRiderConditions.bind(this), ...args);
 	};
-	cls.prototype._rave5eConditionalRidersPatched = true;
+	markMethodPatched(cls, 'createRiderConditions');
 }
 
 function filterConditionallySuppressedStatuses(actor) {
@@ -359,11 +385,12 @@ function isConditionallyImmuneToStatus(actor, status, originEffect) {
 	return false;
 }
 
-function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activity } = {}) {
+function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activity, ammunition, target, effects } = {}) {
 	const actor = item.actor;
 	if (!actor) return;
-	for (const effect of getActorOwnedEffects(actor)) {
-		if (effect.disabled || effect.isSuppressed) continue;
+	for (const effect of effects ?? getActorOwnedEffects(actor)) {
+		if (!effects && isAmmunitionItem(effect.parent)) continue;
+		if (effect.disabled || (!effects && effect.isSuppressed)) continue;
 		for (const change of effect.changes) {
 			const preparedChange = resolveRaveChange(change, effect);
 			if (!isRaveChange(preparedChange)) continue;
@@ -372,8 +399,9 @@ function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activ
 			if (!spec) continue;
 			if (Boolean(spec.runtimeOnly) !== runtimeOnly) continue;
 			for (const [targetChange, targetActivity] of getEnchantmentChangeTargets(item, preparedChange, activity)) {
-				const rollData = buildContext(actor, { effect, item, activity: targetActivity });
-				if (spec.when && !evaluateCondition(spec.when, rollData)) continue;
+				const rollData = buildContext(actor, { effect, item, activity: targetActivity, ammunition, target });
+				const matches = !spec.when || evaluateCondition(spec.when, rollData);
+				if (!matches) continue;
 				let value = evaluateValue(spec.value, rollData);
 				if (value === undefined) continue;
 				if (targetChange.key === 'system.damage.types') {
@@ -381,10 +409,35 @@ function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activ
 					continue;
 				}
 				const normalized = normalizeConditionallyAppliedEnchantmentChange(targetChange.key, spec.op, value, targetActivity);
-				yield { ...targetChange, count: 1, type: normalized.op, value: normalized.value };
+				yield { ...targetChange, count: 1, type: normalized.op, value: normalized.value, _rave5eBase: spec.base !== false };
 			}
 		}
 	}
+}
+
+function patchDnd5eRuntimeMessageDocuments() {
+	const cls = CONFIG.ChatMessage.documentClass;
+	if (!cls?.prototype.getAssociatedActivity || isMethodPatched(cls, 'getAssociatedActivity')) return;
+	const activityWrapper = function (wrapped, ...args) {
+		const associated = wrapped(...args);
+		const data = this.getFlag(MODULE_ID, 'runtimeActivity') ?? this.getOriginatingMessage?.()?.getFlag(MODULE_ID, 'runtimeActivity');
+		if (!data || !associated?.item) return associated;
+		const item = associated.item.clone({}, { keepId: true });
+		const activity = item.system.activities?.get(associated.id);
+		activity?.updateSource(data);
+		const base = this.getFlag(MODULE_ID, 'runtimeBaseDamage') ?? this.getOriginatingMessage?.()?.getFlag(MODULE_ID, 'runtimeBaseDamage');
+		if (base && activity?.damage.parts[0]) activity.damage.parts[0].base = true;
+		return activity ?? associated;
+	};
+	if (globalThis.libWrapper?.register) {
+		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.ChatMessage.documentClass.prototype.getAssociatedActivity', activityWrapper, 'WRAPPER');
+	} else {
+		const getAssociatedActivity = cls.prototype.getAssociatedActivity;
+		cls.prototype.getAssociatedActivity = function (...args) {
+			return activityWrapper.call(this, getAssociatedActivity.bind(this), ...args);
+		};
+	}
+	markMethodPatched(cls, 'getAssociatedActivity');
 }
 
 function getEnchantmentChangeTargets(item, change, activity) {
@@ -501,16 +554,12 @@ Hooks.on('renderActiveEffectConfig', (app, html) => {
 
 Hooks.on('preCreateActiveEffect', (effect, data) => normalizeRaveActiveEffectChangeTypes(effect, data, { updateSource: true }));
 Hooks.on('preUpdateActiveEffect', (effect, changes) => normalizeRaveActiveEffectChangeTypes(effect, changes));
-Hooks.on('dnd5e.preRollSavingThrow', (config, _dialog, message) => {
-	console.log('[Rave5e] save roll hook', JSON.stringify({ ability: config?.ability, configRollCount: config?.rolls?.length, hasMessageConfig: !!message }));
-	applyConditionalSaveResistance(config, message);
-});
+Hooks.on('dnd5e.preRollSavingThrow', (config, _dialog, message) => applyConditionalSaveResistance(config, message));
 
 function applyConditionalSaveResistance(config, messageConfig) {
 	const actor = config?.subject;
 	const ability = config?.ability;
 	const message = getOriginatingUsageMessage(config, messageConfig);
-	console.log('[Rave5e] save origin', JSON.stringify({ ability, actor: actor?.name, found: !!message }));
 	if (!actor || !ability || !message) return;
 	const item = message.getAssociatedItem?.();
 	const activity = message.getAssociatedActivity?.();
@@ -523,11 +572,8 @@ function applyConditionalSaveResistance(config, messageConfig) {
 		for (const status of effect.statuses ?? []) riderStatuses[status] = true;
 		for (const status of effect.flags?.dnd5e?.riders?.statuses ?? []) riderStatuses[status] = true;
 	}
-	console.log('[Rave5e] rider statuses', JSON.stringify({ effects: effects.map((effect) => ({ name: effect.name, id: effect.id })), riderStatuses }));
-
 	const target = `system.abilities.${ability}.save.roll.mode`;
 	const rollOptions = config.rolls?.[0]?.options;
-	console.log('[Rave5e] save roll options', JSON.stringify({ fromConfig: !!rollOptions, options: { advantage: rollOptions?.advantage, disadvantage: rollOptions?.disadvantage, mode: rollOptions?.mode } }));
 	if (!rollOptions) return;
 	const counts = {
 		advantages: Number(rollOptions.advantage),
@@ -560,13 +606,11 @@ function applyConditionalSaveResistance(config, messageConfig) {
 	config.disadvantage = rollOptions.disadvantage;
 	config.advantageMode = rollOptions.advantage && !rollOptions.disadvantage ? 1 : !rollOptions.advantage && rollOptions.disadvantage ? -1 : 0;
 	rollOptions.advantageMode = config.advantageMode;
-	console.log('[Rave5e] save roll options updated', JSON.stringify({ options: { advantage: rollOptions.advantage, disadvantage: rollOptions.disadvantage, advantageMode: rollOptions.advantageMode }, counts }));
 }
 
 function getOriginatingUsageMessage(config, messageConfig) {
 	const targets = [config?.event?.currentTarget, config?.event?.target].filter(Boolean);
 	const messageId = messageConfig?.data?.flags?.dnd5e?.originatingMessage ?? targets.map((target) => target?.dataset?.messageId ?? target?.closest?.('[data-message-id]')?.dataset?.messageId).find(Boolean);
-	console.log('[Rave5e] originating message lookup', JSON.stringify({ messageId, targetCount: targets.length }));
 	return messageId ? game.messages.get(messageId) : null;
 }
 
@@ -591,9 +635,19 @@ function isActivityBonusKey(key) {
 
 function patchDnd5eAttackConfig() {
 	const cls = CONFIG.DND5E?.activityTypes?.attack?.documentClass;
-	if (!cls?.prototype.getAttackData || cls.prototype._rave5eAttackConfigPatched) return;
+	if (!cls?.prototype.getAttackData || isMethodPatched(cls, 'getAttackData')) return;
 	const wrapper = function (wrapped, ...args) {
 		const config = args[0] ?? {};
+		const ammunition = getAmmunitionItem(this, config.ammunition);
+		if (ammunition && !config._rave5eAmmunitionApplied) {
+			const target = getRuntimeTarget(config);
+			const item = this.item.clone({}, { keepId: true });
+			const activity = item.system.activities?.get(this.id);
+			if (activity) {
+				applyConditionallyAppliedEnchantments(item, { runtimeOnly: true, activity, ammunition, target, effects: ammunition.effects });
+				return activity.getAttackData({ ...config, ammunition: ammunition.id, _rave5eAmmunitionApplied: true });
+			}
+		}
 		const attackData = wrapped(...args);
 		const bonus = getActivityBonus(this, config.attackMode, 'attack');
 		if (bonus && Array.isArray(attackData?.parts)) attackData.parts.push(bonus);
@@ -601,21 +655,31 @@ function patchDnd5eAttackConfig() {
 	};
 	if (globalThis.libWrapper?.register) {
 		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getAttackData', wrapper, 'WRAPPER');
-		cls.prototype._rave5eAttackConfigPatched = true;
+		markMethodPatched(cls, 'getAttackData');
 		return;
 	}
 	const getAttackData = cls.prototype.getAttackData;
 	cls.prototype.getAttackData = function (...args) {
 		return wrapper.call(this, getAttackData.bind(this), ...args);
 	};
-	cls.prototype._rave5eAttackConfigPatched = true;
+	markMethodPatched(cls, 'getAttackData');
 }
 
 function patchDnd5eDamageConfig() {
 	const cls = CONFIG.DND5E?.activityTypes?.attack?.documentClass;
-	if (!cls?.prototype.getDamageConfig || cls.prototype._rave5eDamageConfigPatched) return;
+	if (!cls?.prototype.getDamageConfig || isMethodPatched(cls, 'getDamageConfig')) return;
 	const wrapper = function (wrapped, ...args) {
 		const config = args[0] ?? {};
+		const ammunition = getAmmunitionItem(this, config.ammunition);
+		if (ammunition && !config._rave5eAmmunitionApplied) {
+			const target = getRuntimeTarget(config);
+			const item = this.item.clone({}, { keepId: true });
+			const activity = item.system.activities?.get(this.id);
+			if (activity) {
+				applyConditionallyAppliedEnchantments(item, { runtimeOnly: true, activity, ammunition, target, effects: ammunition.effects });
+				return activity.getDamageConfig({ ...config, _rave5eAmmunitionApplied: true });
+			}
+		}
 		const rollConfig = wrapped(...args);
 		const bonus = getActivityBonus(this, config.attackMode ?? rollConfig?.attackMode, 'damage');
 		if (bonus && rollConfig.rolls?.[0]?.parts) rollConfig.rolls[0].parts.push(bonus);
@@ -623,14 +687,14 @@ function patchDnd5eDamageConfig() {
 	};
 	if (globalThis.libWrapper?.register) {
 		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getDamageConfig', wrapper, 'WRAPPER');
-		cls.prototype._rave5eDamageConfigPatched = true;
+		markMethodPatched(cls, 'getDamageConfig');
 		return;
 	}
 	const getDamageConfig = cls.prototype.getDamageConfig;
 	cls.prototype.getDamageConfig = function (...args) {
 		return wrapper.call(this, getDamageConfig.bind(this), ...args);
 	};
-	cls.prototype._rave5eDamageConfigPatched = true;
+	markMethodPatched(cls, 'getDamageConfig');
 }
 
 function getActivityBonus(activity, actionType, bonusType) {
@@ -711,6 +775,28 @@ function resolveRaveChange(change, effect = change?.effect) {
 	const storedKey = index === null ? undefined : getRaveChangeRows(effect)[index];
 	const key = index === null ? change?.key : (typeof storedKey === 'string' ? storedKey : storedKey?.key ?? change?.key);
 	return { ...change, effect, key };
+}
+
+function isAmmunitionItem(item) {
+	return item?.type === 'consumable' && item.system?.type?.value === 'ammo';
+}
+
+function getAmmunitionItem(activity, ammunition) {
+	if (isAmmunitionItem(ammunition)) return ammunition;
+	return activity.actor?.items.get(ammunition);
+}
+
+function getRuntimeTarget(config) {
+	const element = config.event?.currentTarget ?? config.event?.target;
+	const messageId = element?.closest?.('[data-message-id]')?.dataset.messageId;
+	const message = messageId ? game.messages.get(messageId) : null;
+	const attack = message?.getAssociatedRolls?.('attack')?.pop();
+	const targets = attack?.getFlag?.('dnd5e', 'targets') ?? message?.getFlag?.('dnd5e', 'targets') ?? [];
+	return getTargetActor(targets);
+}
+
+function getTargetActor(targets) {
+	return targets.length === 1 ? fromUuidSync(targets[0].uuid, { strict: false }) : null;
 }
 
 function getRaveStorageKeyIndex(key) {
@@ -1297,6 +1383,10 @@ function collectEditorFields(form) {
 		value: parseEditorValue(form.elements.value.value),
 		when,
 	};
+	try {
+		const advanced = JSON.parse(form.elements.advanced?.dataset.original ?? '{}');
+		if (typeof advanced.base === 'boolean') spec.base = advanced.base;
+	} catch (_err) {}
 	if (form.elements.runtimeOnly?.checked) spec.runtimeOnly = true;
 	return spec;
 }
@@ -1864,6 +1954,7 @@ function parseSpec(change) {
 	}
 	if (!isObject(spec)) return warn(change, 'value must be a JSON object');
 	if (!OPS.has(spec.op)) return warn(change, `unsupported op "${spec.op}"`);
+	if (spec.base !== undefined && typeof spec.base !== 'boolean') return warn(change, 'base must be a boolean');
 	if (spec.when && !isObject(spec.when)) return warn(change, 'when must be an object');
 	return spec;
 }
@@ -2019,15 +2110,50 @@ function computePercentage(value, max) {
 	return Number.isFinite(max) && Number.isFinite(value) ? Math.clamp(max ? (value / max) * 100 : 0, 0, 100) : undefined;
 }
 
-function buildContext(actor, { replacementData, effect, item, activity } = {}) {
+function buildContext(actor, { replacementData, effect, item, activity, ammunition, target } = {}) {
 	const data = replacementData ?? activity?.getRollData?.() ?? item?.getRollData?.() ?? actor.getRollData();
 	actorContexts.set(data, actor);
 	foundry.utils.setProperty(data, 'flags', actor.flags ?? {});
 	foundry.utils.setProperty(data, 'gridDistance', canvas?.grid?.distance);
 	addItemContext(data, item ?? getEffectContextItem(effect));
+	addDocumentContext(data, 'ammunition', ammunition);
+	addTargetContext(data, target);
 	addActorEffectsContext(data, actor);
 	defineLazyActorRollDataViews(data, actor);
 	return data;
+}
+
+function addDocumentContext(data, path, document) {
+	if (!document) return;
+	const system = document.system?.toObject?.() ?? document.system ?? {};
+	foundry.utils.setProperty(data, path, {
+		name: document.name,
+		identifier: document.identifier,
+		id: document.id,
+		uuid: document.uuid,
+		flags: document.flags ?? {},
+		system: document.system,
+		...system,
+		type: document.type,
+		systemType: system.type,
+	});
+}
+
+function addTargetContext(data, target) {
+	const targetActor = target?.actor ?? target?.document?.actor ?? (target?.documentName === 'Actor' ? target : null);
+	if (!targetActor) return;
+	const targetData = targetActor.getRollData();
+	Object.assign(targetData, {
+		id: targetActor.id,
+		uuid: targetActor.uuid,
+		name: targetActor.name,
+		type: targetActor.type,
+		flags: targetActor.flags ?? {},
+		statuses: Object.fromEntries(Array.from(targetActor.statuses ?? [], (status) => [status, true])),
+	});
+	const token = target?.documentName === 'Token' ? target : target?.document;
+	if (token) targetData.token = { id: token.id, uuid: token.uuid, name: token.name };
+	foundry.utils.setProperty(data, 'target', targetData);
 }
 
 function getEquippedArmor(actor) {

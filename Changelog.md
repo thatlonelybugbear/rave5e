@@ -1,3 +1,10 @@
+## v14.533.7
+* Added target-aware Runtime conditions, including paths such as `target.details.type.value`.
+* Added selected-ammunition context for Runtime conditions and temporary ammunition effects during both attack and damage rolls without permanently changing the weapon.
+* Runtime damage-part overrides now replace the activity's damage for the full activity-use and chat-card workflow.
+* Damage-part overrides treat the first replacement part as base damage by default, preserving normal dnd5e modifiers and bonuses.
+* Added JSON-only `"base": false` support for exact damage replacement without base-weapon modifiers. For example: `{"op":"override","value":[["2d6","radiant"]],"base":false,"when":{"path":"target.details.type.value","in":["fey","fiend","undead"]},"runtimeOnly":true}`.
+
 ## v14.533.6
 * Added conditional saving throw advantage and disadvantage support, including checks for dnd5e rider statuses such as Poisoned.
 * Added nested conditional support through Generated JSON while keeping the visual condition editor available only for simple conditions.
