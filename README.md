@@ -136,6 +136,8 @@ Custom condition immunity names are stored by dnd5e as a semicolon-separated str
 
 ## Paths You Can Check
 
+Paths marked `*` are added by Rave 5e. Paths marked `**` are exposed by Rave 5e but depend on dnd5e's preparation phase and may be `0` when the system has not prepared them.
+
 | Path | Meaning |
 | --- | --- |
 | `item.name` | The item's name, when Rave is checking a specific item. |
@@ -148,9 +150,11 @@ Custom condition immunity names are stored by dnd5e as a semicolon-separated str
 | `activity.type` | The rolling activity's type, when available. |
 | `activity.uuid` | The rolling activity's UUID, when available. |
 | `gridDistance` | The current scene grid distance. Use `@gridDistance` inside formula-style values. |
-| `attributes.hp.pct` | Current hit points as a percentage of maximum hit points. |
-| `attributes.hd.pct` | Current hit dice as a percentage of maximum hit dice. |
-| `attributes.encumbrance.pct` | Current encumbrance as a percentage of maximum encumbrance. |
+| `attributes.hp.pct` ** | Current hit points as a percentage of maximum hit points. |
+| `attributes.hp.max` ** | Maximum hit points prepared by dnd5e. |
+| `attributes.hp.effectiveMax` ** | Effective maximum hit points prepared by dnd5e. |
+| `attributes.hd.pct` ** | Current hit dice as a percentage of maximum hit dice. |
+| `attributes.encumbrance.pct` ** | Current encumbrance as a percentage of maximum encumbrance. |
 | `items.names` | Actor item names. |
 | `items.<id>.*` | Actor item data by item id, including `name`, `uuid`, `id`, `identifier`, `type`, `systemType`, `uses`, `equipped`, `properties`, `mastery`, `magicalBonus`, `rarity`, and `attuned`. |
 | `items.<type>.names` | Actor item names grouped by item type. |
