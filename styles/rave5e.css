@@ -12,7 +12,8 @@
   min-width: 0;
 }
 
-.active-effect-config .rave5e-effect-value-editor-button {
+.active-effect-config .rave5e-effect-value-editor-button,
+.dnd5e2 .rave5e-effect-value-editor-button {
   border-color: var(--color-level-info);
   color: var(--color-level-info);
   flex: 0 0 28px;
@@ -20,6 +21,11 @@
   margin: 0;
   padding: 0;
   width: 28px;
+}
+
+.dnd5e2 .fa-database.rave5e-effect-value-editor-icon {
+  color: var(--color-level-info);
+  cursor: pointer;
 }
 
 #autocomplete.rave5e-autocomplete-menu {
@@ -171,6 +177,21 @@
   white-space: nowrap;
 }
 
+#tooltip.rave5e-editor-detail-tooltip {
+  max-width: 460px;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+#tooltip.rave5e-editor-detail-tooltip .rave5e-tooltip-entry {
+  border-bottom: 1px solid var(--color-border-light-2);
+  padding: 5px 0;
+}
+
+#tooltip.rave5e-editor-detail-tooltip .rave5e-tooltip-entry:last-child {
+  border-bottom: 0;
+}
+
 .rave5e-inline-field {
   align-items: center;
   display: flex;
@@ -298,51 +319,6 @@
 
 .rave5e-generated-json textarea {
   max-height: 10rem;
-}
-
-.rave5e-editor-warning-tooltip {
-  background: var(--dnd5e-background-card);
-  border: 1px solid var(--dnd5e-color-gold);
-  border-radius: 4px;
-  box-shadow: 0 0 10px var(--color-shadow-dark);
-  color: var(--color-text-primary);
-  display: none;
-  font-family: var(--dnd5e-font-roboto-condensed);
-  margin: 0;
-  max-height: unset;
-  max-width: unset;
-  outline: none;
-  padding: 4px 8px;
-  position: absolute;
-  width: 300px;
-  z-index: 1000;
-}
-
-.rave5e-editor-warning:hover + .rave5e-editor-warning-tooltip {
-  display: block;
-}
-
-.rave5e-editor-warning-tooltip ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.rave5e-editor-warning-tooltip li {
-  border-bottom: var(--dnd5e-border-separator-warning);
-  padding: 6px 8px;
-}
-
-.rave5e-editor-warning-tooltip li:last-child {
-  border: none;
-}
-
-.rave5e-editor-warning-tooltip li.warning::before {
-  color: var(--color-text-secondary);
-  content: "\f071";
-  font-family: var(--font-awesome);
-  font-weight: bold;
-  margin-right: 2px;
 }
 
 .rave5e-conditional-editor-footer {

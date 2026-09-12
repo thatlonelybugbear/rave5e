@@ -57,8 +57,7 @@
         <summary>
           <span>{{localize "RAVE5E.Editor.GeneratedJSON.Label"}}</span>
           {{{generatedJsonHint}}}
-          <i class="fa-solid fa-triangle-exclamation rave5e-editor-warning" aria-label="{{localize "RAVE5E.Editor.GeneratedJSON.Warning"}}" hidden></i>
-          <dialog class="warnings rave5e-editor-warning-tooltip"></dialog>
+          <i class="fa-solid fa-triangle-exclamation rave5e-editor-warning" data-tooltip data-tooltip-direction="UP" aria-label="{{localize "RAVE5E.Editor.GeneratedJSON.Warning"}}" hidden></i>
         </summary>
         {{#if nestedConditional}}<p>{{localize "RAVE5E.Editor.NestedConditional.JSONHint"}}</p>{{/if}}
         <div class="form-group stacked">
