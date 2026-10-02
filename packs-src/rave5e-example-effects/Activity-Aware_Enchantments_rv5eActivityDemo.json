@@ -8,8 +8,8 @@
   "system": {
     "changes": [
       {
-        "key": "flags.rave5e.changes.0",
-        "type": "custom",
+        "key": "activities[attack].damage.parts.0.number",
+        "type": "rave5e",
         "value": {
           "op": "add",
           "value": 2,
@@ -37,8 +37,8 @@
         "priority": 0
       },
       {
-        "key": "flags.rave5e.changes.1",
-        "type": "custom",
+        "key": "activities[attack].attack.bonus",
+        "type": "rave5e",
         "value": {
           "op": "add",
           "value": 2,
@@ -62,8 +62,8 @@
         "priority": 0
       },
       {
-        "key": "flags.rave5e.changes.2",
-        "type": "custom",
+        "key": "activities[save].save.dc.bonus",
+        "type": "rave5e",
         "value": {
           "op": "add",
           "value": 2,
@@ -99,13 +99,6 @@
     },
     "core": {
       "overlay": false
-    },
-    "rave5e": {
-      "changeRows": {
-        "0": "activities[attack].damage.parts.0.number",
-        "1": "activities[attack].attack.bonus",
-        "2": "activities[save].save.dc.bonus"
-      }
     },
     "automated-conditions-5e": {
       "ac5eChangeRows": {}

@@ -108,6 +108,19 @@
   min-height: 0;
 }
 
+.rave5e-condition-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rave5e-condition-tree {
+  max-height: 32rem;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
 .rave5e-conditional-editor-utility-fieldset {
   display: flex;
   flex: 0 0 auto;
@@ -123,9 +136,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 23rem;
   min-height: 0;
-  overflow-y: auto;
   padding-right: 2px;
 }
 
@@ -134,6 +145,26 @@
   flex-direction: column;
   gap: 8px;
   margin: 0;
+}
+
+.rave5e-condition-group {
+  margin: 0;
+}
+
+.rave5e-condition-group-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rave5e-condition-group .rave5e-condition-group {
+  margin-left: 16px;
+}
+
+.rave5e-condition-group legend label {
+  align-items: center;
+  display: inline-flex;
+  gap: 3px;
 }
 
 .rave5e-condition-grid {

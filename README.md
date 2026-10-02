@@ -1,6 +1,6 @@
 # Rules-Aware Variable Effects for 5e
 
-A Foundry VTT module for creating D&D 5e Active Effects with user-defined conditions, values, and change operations, serving as a possible precursor to the expanded Active Effect rules planned for dnd5e v6.
+A Foundry VTT module for creating D&D 5e Active Effects with native dnd5e filters, computed values, and extra change operations.
 Personal, non-commercial use is permitted subject to the terms in [LICENSE](https://github.com/thatlonelybugbear/rave5e/blob/main/LICENSE). No other rights are granted without the author's written permission.
 
 ## Release Status
@@ -9,12 +9,12 @@ Known early-release limits:
 
 - Requires Foundry VTT 14.365 or newer and supports dnd5e 5.3.3.
 - Evaluation uses the affected actor and, where applicable, the current item or activity being rolled. It does not inspect targets or roll dialog choices.
-- If a condition checks a path that is not available, the effect does not apply. Use `exists` when you want to check whether a path is present or missing.
+- Native filters use dnd5e's missing-path behavior. Legacy Rave conditions retain their original missing-path guards through runtime migration.
 - Rave 5e changes are saved on the Active Effect. If the module is disabled, those changes stay there, but they only become Rave-editable and affect behavior again when the module is re-enabled.
 
 ## How to Use
 
-Create or edit an Active Effect and add a change row. Select `Rave 5e` as its change type, choose the attribute key, and open the Rave 5e Editor. The editor generates a small JSON value. `op` says what to do, `value` is what to apply, and `when` says when the change applies. Conditions compare a `path` using operators such as `eq`, `gt`, `includes`, or `exists`.
+Create or edit an Active Effect and add a change row. Select `Rave 5e` as its change type, choose the attribute key, and open the Rave 5e Editor. The editor generates a small JSON value. `op` says what to do, `value` is what to apply, and `when` contains a native dnd5e filter: `k` is the data path, `o` the comparison or group, and `v` the comparison value or child filters.
 
 Inline example:
 
@@ -122,6 +122,16 @@ Example: set a spherical save template size from the chosen scaling value and th
 | --- | --- | --- |
 | `activities[save].target.template.size` | `Rave 5e` | `{"op":"override","value":"@scaling * @gridDistance","when":{"all":[{"path":"activity.target.template.type","eq":"sphere"},{"path":"scaling.increase","gt":0}]},"runtimeOnly":true}` |
 
+### Runtime Damage Resistance, Immunity, and Vulnerability
+
+Use `"phase":"damageCalculation"` on `system.traits.dr.value`, `system.traits.di.value`, or `system.traits.dv.value` to change the cloned traits used for one incoming damage calculation. Supported operations are `add` and `subtract`; values may be a damage type, `ALL`, or an array of those values.
+
+| Key | Type | Value |
+| --- | --- | --- |
+| `system.traits.dr.value` | `Rave 5e` | `{"op":"add","value":"ALL","when":{"path":"item.type","eq":"spell"},"phase":"damageCalculation"}` |
+
+Damage-calculation conditions can inspect `target`, `attacker`, `item`, `activity`, `damages`, `options`, and `damageCalculation`. The change is ignored when the originating activity or item is unavailable. This integration affects the core D&D5e/BM5E mitigation path; Midi-QOL damage mitigation is not currently supported because BM5E does not perform its trait calculation for Midi damage.
+
 ### Conditional Condition Immunity
 
 Condition immunity can be conditional too. This also applies when dnd5e creates condition effects from normal statuses or rider statuses.
@@ -182,7 +192,23 @@ Paths marked `*` are added by Rave 5e. Paths marked `**` are exposed by Rave 5e 
 
 ## Conditions
 
-Conditions check actor data and Rave 5e's added paths. If a path is missing, the condition does not pass unless you are using `exists` to check for that.
+Conditions check actor data and Rave 5e's added paths using the [dnd5e filter format](https://github.com/foundryvtt/dnd5e/wiki/Filters). Comparison and group options come from the installed system, and dnd5e evaluates its native comparisons and groups. Case-sensitive text comparisons are labeled `Contains (case sensitive)`, `Startswith (case sensitive)`, and `Endswith (case sensitive)`; their `i` variants are labeled `Contains`, `Startswith`, and `Endswith`.
+
+| Condition | Native filter example |
+| --- | --- |
+| equals | `{"k":"abilities.dex.mod","o":"exact","v":3}` |
+| greater than | `{"k":"attributes.hp.value","o":"gt","v":0}` |
+| collection membership | `{"k":"traits.languages.value","o":"has","v":"elvish"}` |
+| case-insensitive text containment | `{"k":"item.name","o":"icontains","v":"dagger"}` |
+| nonempty value | `{"k":"effects.names","o":"empty","v":false}` |
+| all pass | `{"o":"AND","v":[{"k":"attributes.hp.pct","o":"gt","v":50},{"k":"traits.languages.value","o":"has","v":"elvish"}]}` |
+| invert a comparison | `{"o":"NOT","v":{"k":"item.type","o":"exact","v":"spell"}}` |
+
+Rave adds `raveExists` (path presence, including a present undefined value), `raveDefined` (value is not undefined), `raveTruthy` (JavaScript truthiness), `raveIncludes` (text substring or structural array/Set membership), and `raveGt`, `raveGte`, `raveLt`, `raveLte` (finite numeric coercion). These comparisons use the same `k`/`o`/`v` shape and are available in Rave changes only. Native dnd5e condition fields offer native comparisons only. Set/array toggle operations and Rave value expressions remain available.
+
+Existing Rave change values are migrated in memory when evaluated. Opening the editor migrates the draft, and Apply saves the new filter representation. Migration does not update stored effects or items during preparation. It preserves legacy truthiness, path presence, missing-path guards, substring and structural membership, and numeric coercion. For example, `{"path":"x","ne":1}` becomes an `AND` of `raveDefined` and `NOT exact`, so a missing `x` continues to fail. Filters the visual editor cannot represent, including consecutive `NOT` groups, remain editable as JSON.
+
+The following legacy examples remain supported:
 
 | Condition                              | Example                                                                                                |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------ |

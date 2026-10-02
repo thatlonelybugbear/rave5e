@@ -6,8 +6,8 @@
   "system": {
     "changes": [
       {
-        "key": "flags.rave5e.changes.0",
-        "type": "custom",
+        "key": "activities[save].target.template.size",
+        "type": "rave5e",
         "value": {
           "op": "override",
           "value": "@scaling * @gridDistance",
@@ -46,13 +46,6 @@
   "showIcon": 1,
   "folder": null,
   "flags": {
-    "rave5e": {
-      "changeRows": {
-        "0": "activities[save].target.template.size",
-        "1": "activities[save].target.template.size",
-        "2": "activities[save].target.template.size"
-      }
-    },
     "automated-conditions-5e": {
       "ac5eChangeRows": {
         "0": "flags.automated-conditions-5e.damage.diceUpgrade",

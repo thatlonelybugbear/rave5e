@@ -1,3 +1,9 @@
+## v14.600
+* Derive filter editor options and evaluation from dnd5e's native filters, with transient legacy migration and Rave compatibility comparisons.
+* Preserve condition behavior on editor saves, including missing paths, false-valued empty checks, consecutive NOT groups, empty groups, and literal string types.
+* Added dnd5e 6.0 compatibility with Rave 5e as a native Active Effect change type under Bugbear's Den.
+* Added the Rave conditional editor to both the standard Active Effect configuration and dnd5e's individual Effect Change configuration.
+
 ## v14.533.7
 * Added target-aware Runtime conditions, including paths such as `target.details.type.value`.
 * Added selected-ammunition context for Runtime conditions and temporary ammunition effects during both attack and damage rolls without permanently changing the weapon.

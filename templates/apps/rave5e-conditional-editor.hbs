@@ -1,6 +1,6 @@
 <div class="rave5e-conditional-editor-form">
   <div class="rave5e-conditional-editor-body">
-    <fieldset class="rave5e-conditional-editor-fieldset rave5e-conditional-editor-primary-fieldset">
+    {{#unless filterMode}}<fieldset class="rave5e-conditional-editor-fieldset rave5e-conditional-editor-primary-fieldset">
       <legend>{{effectName}}{{#if changeLabel}} ({{changeLabel}}){{/if}}</legend>
       <header class="rave5e-conditional-editor-header rave5e-conditional-editor-inline-meta">
         <p>
@@ -31,25 +31,19 @@
           <input type="checkbox" name="runtimeOnly"{{#if runtimeOnly}} checked{{/if}}> {{localize "RAVE5E.Editor.Runtime.Label"}} {{{runtimeHint}}}
         </label>
       </section>
-    </fieldset>
+    </fieldset>{{/unless}}
+	{{#if filterMode}}<input type="hidden" name="filterMode" value="true">{{/if}}
+	{{#if rollAutocomplete}}<input type="hidden" name="rollAutocomplete" value="true">{{/if}}
     {{#if nestedConditional}}
     <input type="hidden" name="nestedConditional" value="true">
     {{else}}
+    <div class="rave5e-condition-toolbar">
+      <button type="button" data-action="addRootCondition"><i class="fas fa-plus"></i> {{localize "RAVE5E.Editor.Condition.AddRoot"}}</button>
+      <button type="button" data-action="addRootConditionGroup"><i class="fas fa-folder-plus"></i> {{localize "RAVE5E.Editor.Condition.AddRootGroup"}}</button>
+    </div>
     <fieldset class="rave5e-conditional-editor-fieldset rave5e-conditional-editor-when-fieldset">
-      <legend>{{localize "RAVE5E.Editor.When.Label"}}</legend>
-      <div class="form-group">
-        <label>{{localize "RAVE5E.Editor.Match.Label"}} {{{matchHint}}}</label>
-        <div class="form-fields">
-          <select name="group">
-            <option value="single"{{#if groupSingle}} selected{{/if}}>{{localize "RAVE5E.Editor.Match.Single"}}</option>
-            <option value="all"{{#if groupAll}} selected{{/if}}>{{localize "RAVE5E.Editor.Match.All"}}</option>
-            <option value="any"{{#if groupAny}} selected{{/if}}>{{localize "RAVE5E.Editor.Match.Any"}}</option>
-          </select>
-        </div>
-      </div>
-      <div class="rave5e-condition-list">
-        {{{conditionRows}}}
-      </div>
+      <legend>{{#if filterMode}}{{localize "RAVE5E.Editor.Filter.Label"}}{{else}}{{localize "RAVE5E.Editor.When.Label"}}{{/if}}</legend>
+      <div class="rave5e-condition-tree">{{{conditionTree}}}</div>
     </fieldset>
     {{/if}}
     <fieldset class="rave5e-conditional-editor-fieldset rave5e-conditional-editor-utility-fieldset">

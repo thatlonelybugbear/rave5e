@@ -8,8 +8,8 @@
   "system": {
     "changes": [
       {
-        "key": "flags.rave5e.changes.0",
-        "type": "custom",
+        "key": "system.attributes.ac.calc",
+        "type": "rave5e",
         "value": {
           "op": "override",
           "value": "custom",
@@ -30,8 +30,8 @@
         "priority": 0
       },
       {
-        "key": "flags.rave5e.changes.1",
-        "type": "custom",
+        "key": "system.attributes.ac.formula",
+        "type": "rave5e",
         "value": {
           "op": "override",
           "value": "10 + @abilities.dex.mod + @abilities.wis.mod",
@@ -75,12 +75,6 @@
     },
     "core": {
       "overlay": false
-    },
-    "rave5e": {
-      "changeRows": {
-        "0": "system.attributes.ac.calc",
-        "1": "system.attributes.ac.formula"
-      }
     },
     "automated-conditions-5e": {
       "ac5eChangeRows": {}

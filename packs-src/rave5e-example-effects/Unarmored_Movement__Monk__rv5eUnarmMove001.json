@@ -8,8 +8,8 @@
   "system": {
     "changes": [
       {
-        "key": "flags.rave5e.changes.0",
-        "type": "custom",
+        "key": "system.attributes.movement.walk",
+        "type": "rave5e",
         "value": {
           "op": "add",
           "value": "@scale.monk.unarmored-movement",
@@ -53,11 +53,6 @@
     },
     "core": {
       "overlay": false
-    },
-    "rave5e": {
-      "changeRows": {
-        "0": "system.attributes.movement.walk"
-      }
     },
     "automated-conditions-5e": {
       "ac5eChangeRows": {}

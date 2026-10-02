@@ -1,3 +1,12 @@
+import {
+	getDnd5eConditionOperatorOptions,
+	getDnd5eGroupOperators,
+	evaluateDnd5eFilter,
+	initializeDnd5eConditionFilterEditor,
+	isValidDnd5eFilter,
+	normalizeDnd5eFilter,
+} from './rave5e-conditionFilter.mjs';
+
 const MODULE_ID = 'rave5e';
 const CHANGE_TYPE = 'rave5e';
 const CHANGE_ROWS_FLAG = 'changeRows';
@@ -13,24 +22,15 @@ const OPERATION_OPTIONS = [
 	['toggle', 'RAVE5E.Editor.Operation.Toggle', 'RAVE5E.Editor.Operation.ToggleHint'],
 ].map(([value, label, hint]) => ({ value, label, hint }));
 const OPS = new Set(OPERATION_OPTIONS.map(({ value }) => value));
-const CONDITION_OPERATOR_OPTIONS = [
-	['truthy', 'RAVE5E.Editor.Operator.Truthy', 'RAVE5E.Editor.Operator.TruthyHint'],
-	['exists', 'RAVE5E.Editor.Operator.Exists', 'RAVE5E.Editor.Operator.ExistsHint'],
-	['eq', 'RAVE5E.Editor.Operator.Equals', 'RAVE5E.Editor.Operator.EqualsHint'],
-	['ne', 'RAVE5E.Editor.Operator.NotEquals', 'RAVE5E.Editor.Operator.NotEqualsHint'],
-	['gt', 'RAVE5E.Editor.Operator.GreaterThan', 'RAVE5E.Editor.Operator.GreaterThanHint'],
-	['gte', 'RAVE5E.Editor.Operator.GreaterThanEqual', 'RAVE5E.Editor.Operator.GreaterThanEqualHint'],
-	['lt', 'RAVE5E.Editor.Operator.LessThan', 'RAVE5E.Editor.Operator.LessThanHint'],
-	['lte', 'RAVE5E.Editor.Operator.LessThanEqual', 'RAVE5E.Editor.Operator.LessThanEqualHint'],
-	['in', 'RAVE5E.Editor.Operator.In', 'RAVE5E.Editor.Operator.InHint'],
-	['includes', 'RAVE5E.Editor.Operator.Includes', 'RAVE5E.Editor.Operator.IncludesHint'],
-].map(([value, label, hint]) => ({ value, label, hint }));
-const CONDITION_OPERATORS = CONDITION_OPERATOR_OPTIONS.map(({ value }) => value);
-const DEFAULT_CONDITION_ROW = { path: '', operator: 'truthy', compare: '', negate: false };
+let CONDITION_OPERATOR_OPTIONS = [];
+let CONDITION_OPERATORS = [];
+let CONDITION_GROUP_OPERATORS = [];
+const DEFAULT_CONDITION_ROW = { path: '', operator: '', compare: '', negate: false };
 const DND5E_ACTIVE_EFFECT_WIKI = 'https://github.com/foundryvtt/dnd5e/wiki/Active-Effect-Guide';
 const README_PACK = `${MODULE_ID}.rave5e-readme`;
 const RAVE_HANDLING_LABEL = '*';
 const MAX_DEPTH = 24;
+const DAMAGE_CALCULATION_PHASE = 'damageCalculation';
 const actorContexts = new WeakMap();
 let generatedJsonExpanded = false;
 const conditionalEditorApps = new Map();
@@ -87,8 +87,12 @@ class Rave5eLinksMenu extends HandlebarsApplicationMixin(ApplicationV2) {
 registerChangeType();
 
 Hooks.once('init', () => {
+	CONDITION_OPERATOR_OPTIONS = getDnd5eConditionOperatorOptions();
+	CONDITION_OPERATORS = CONDITION_OPERATOR_OPTIONS.map(({ value }) => value);
+	CONDITION_GROUP_OPERATORS = getDnd5eGroupOperators().filter((operator) => operator !== 'NOT');
 	registerChangeType();
 	registerSettings();
+	game.modules.get(MODULE_ID).api = { migrateCompendiums };
 	registerDnd5eEffectChangeConfigHook();
 	registerDnd5eActiveEffectSheetHook();
 	patchDnd5eItemPrepareFinalAttributes();
@@ -98,6 +102,7 @@ Hooks.once('init', () => {
 	patchDnd5eRiderConditions();
 	patchDnd5eAttackConfig();
 	patchDnd5eDamageConfig();
+	registerDnd5eRuntimeDamageModifications();
 	patchDnd5eActiveEffectAttributions();
 	registerReadmeTooltipLink();
 });
@@ -213,6 +218,13 @@ async function migrateCompendiumFolders() {
 		}
 	}
 	await game.settings.set(MODULE_ID, 'compendiumFoldersMigrated', true);
+}
+
+async function migrateCompendiums() {
+	if (!game.user.isActiveGM) return false;
+	await game.settings.set(MODULE_ID, 'compendiumFoldersMigrated', false);
+	await migrateCompendiumFolders();
+	return true;
 }
 
 function patchDnd5eItemPrepareFinalAttributes() {
@@ -403,6 +415,7 @@ function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activ
 			if (!isEnchantmentChangeKey(preparedChange.key)) continue;
 			const spec = parseSpec(preparedChange);
 			if (!spec) continue;
+			if (spec.phase === DAMAGE_CALCULATION_PHASE) continue;
 			if (Boolean(spec.runtimeOnly) !== runtimeOnly) continue;
 			for (const [targetChange, targetActivity] of getEnchantmentChangeTargets(item, preparedChange, activity)) {
 				const rollData = buildContext(actor, { effect, item, activity: targetActivity, ammunition, target });
@@ -425,7 +438,7 @@ function patchDnd5eRuntimeMessageDocuments() {
 	const cls = CONFIG.ChatMessage.documentClass;
 	if (!cls?.prototype.getAssociatedActivity || isMethodPatched(cls, 'getAssociatedActivity')) return;
 	const activityWrapper = function (wrapped, ...args) {
-		const associated = wrapped(...args);
+		const associated = wrapped.call(this, ...args);
 		const data = this.getFlag(MODULE_ID, 'runtimeActivity') ?? this.getOriginatingMessage?.()?.getFlag(MODULE_ID, 'runtimeActivity');
 		if (!data || !associated?.item) return associated;
 		const activityData = foundry.utils.deepClone(data);
@@ -549,6 +562,7 @@ function isEnchantmentChangeKey(key) {
 
 Hooks.on('renderActiveEffectConfig', enhanceActiveEffectConfig);
 Hooks.on('renderEffectChangeConfig', enhanceActiveEffectConfig);
+Hooks.on('createActiveEffect', migrateLegacyRaveEffect);
 
 function registerDnd5eEffectChangeConfigHook() {
 	const cls = globalThis.dnd5e?.applications?.activeEffect?.EffectChangeConfig;
@@ -568,6 +582,7 @@ function registerDnd5eActiveEffectSheetHook() {
 	cls.prototype._onRender = async function (...args) {
 		await onRender.call(this, ...args);
 		initializeDnd5eEffectValueEditors(this, this.element);
+		initializeDnd5eConditionFilterEditor(this, this.element, openDnd5eConditionFilterEditor);
 	};
 	markMethodPatched(cls, '_onRender');
 }
@@ -602,11 +617,29 @@ function initializeDnd5eEffectValueEditors(app, element) {
 function enhanceActiveEffectConfig(app, html) {
 	const root = normalizeElement(html);
 	if (!root) return;
+	void migrateLegacyRaveEffect(app.document ?? app.effect);
 	registerChangeType();
 	restoreRaveAuthoredRows(app, root);
+	initializeDnd5eConditionFilterEditor(app, root, openDnd5eConditionFilterEditor);
 	initializeConditionalButtonSync(app, root);
 	toggleDnd5eChangeConditions(root);
 	refreshConditionalButtons(app, root);
+}
+
+function openDnd5eConditionFilterEditor({ app, input }) {
+	const effect = app.effect ?? app.document;
+	const changeId = app.options?.changeId;
+	const changes = effect?.system?.changes ?? [];
+	const changeIndex = changeId ? changes.findIndex((change) => change._id === changeId) : null;
+	ConditionalEditorApp.open({
+		activeEffectApp: app,
+		effect,
+		changeId,
+		changeIndex: changeIndex >= 0 ? changeIndex : null,
+		filterMode: true,
+		rollAutocomplete: !!changeId || /(?:^|\.)changes(?:\.|$)/.test(input.name),
+		valueInput: input,
+	});
 }
 
 Hooks.on('dnd5e.preRollSavingThrow', (config, _dialog, message) => applyConditionalSaveResistance(config, message));
@@ -709,7 +742,7 @@ function patchDnd5eAttackConfig() {
 		return attackData;
 	};
 	if (globalThis.libWrapper?.register) {
-		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getAttackData', wrapper, 'WRAPPER');
+		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getAttackData', wrapper, 'MIXED');
 		markMethodPatched(cls, 'getAttackData');
 		return;
 	}
@@ -741,7 +774,7 @@ function patchDnd5eDamageConfig() {
 		return rollConfig;
 	};
 	if (globalThis.libWrapper?.register) {
-		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getDamageConfig', wrapper, 'WRAPPER');
+		globalThis.libWrapper.register(MODULE_ID, 'CONFIG.DND5E.activityTypes.attack.documentClass.prototype.getDamageConfig', wrapper, 'MIXED');
 		markMethodPatched(cls, 'getDamageConfig');
 		return;
 	}
@@ -750,6 +783,90 @@ function patchDnd5eDamageConfig() {
 		return wrapper.call(this, getDamageConfig.bind(this), ...args);
 	};
 	markMethodPatched(cls, 'getDamageConfig');
+}
+
+function registerDnd5eRuntimeDamageModifications() {
+	Hooks.on('dnd5e.preCalculateDamage', applyRuntimeDamageTraits);
+	Hooks.on('dnd5e.preCalculateDamage', applyRuntimeDamageModifications);
+}
+
+function applyRuntimeDamageTraits(actor, damages, options = {}, context) {
+	if (actor?.documentName !== 'Actor' || !Array.isArray(damages) || !context?.traits) return;
+	const message = options.originatingMessage ?? options.origin;
+	const activity = message?.getAssociatedActivity?.() ?? message?.getOriginatingMessage?.()?.getAssociatedActivity?.();
+	const item = activity?.item;
+	if (!activity || !item) return;
+	for (const effect of getActorOwnedEffects(actor)) {
+		if (effect.disabled || effect.isSuppressed) continue;
+		for (const change of effect.changes) {
+			const preparedChange = resolveRaveChange(change, effect);
+			const trait = preparedChange.key.match(/^system\.traits\.(dr|di|dv)\.value$/)?.[1];
+			if (!trait || !isRaveChange(preparedChange)) continue;
+			const spec = parseSpec(preparedChange);
+			if (spec?.phase !== DAMAGE_CALCULATION_PHASE || !['add', 'subtract'].includes(spec.op)) continue;
+			const values = context.traits[trait]?.value;
+			if (!(values instanceof Set)) continue;
+			const rollData = buildContext(actor, { effect, item, activity, target: actor });
+			addDocumentContext(rollData, 'attacker', activity.actor);
+			foundry.utils.setProperty(rollData, 'damages', damages);
+			foundry.utils.setProperty(rollData, 'options', options);
+			foundry.utils.setProperty(rollData, 'damageCalculation', context);
+			if (spec.when && !evaluateCondition(spec.when, rollData)) continue;
+			const value = evaluateValue(spec.value, rollData);
+			const entries = Array.isArray(value) || value instanceof Set ? Array.from(value) : [value];
+			for (const entry of entries) {
+				const raw = `${entry ?? ''}`.trim();
+				const type = raw.toUpperCase() === 'ALL' ? 'ALL' : raw;
+				if (type !== 'ALL' && !(type in CONFIG.DND5E.damageTypes)) continue;
+				if (spec.op === 'add') values.add(type);
+				else values.delete(type);
+			}
+		}
+	}
+}
+
+function applyRuntimeDamageModifications(actor, damages, options = {}, context) {
+	if (actor?.documentName !== 'Actor' || !Array.isArray(damages)) return;
+	const message = options.originatingMessage ?? options.origin;
+	const activity = message?.getAssociatedActivity?.() ?? message?.getOriginatingMessage?.()?.getAssociatedActivity?.();
+	const item = activity?.item;
+	const modifications = new Map();
+	for (const effect of getActorOwnedEffects(actor)) {
+		if (effect.disabled || effect.isSuppressed) continue;
+		for (const change of effect.changes) {
+			const preparedChange = resolveRaveChange(change, effect);
+			const type = preparedChange.key.match(/^system\.traits\.dm\.amount\.([^.]+)$/)?.[1];
+			if (!type || (type !== 'ALL' && !(type in CONFIG.DND5E.damageTypes) && !(type in CONFIG.DND5E.healingTypes)) || !isRaveChange(preparedChange)) continue;
+			const spec = parseSpec(preparedChange);
+			if (!spec?.runtimeOnly || !['add', 'subtract'].includes(spec.op)) continue;
+			const rollData = buildContext(actor, { effect, item, activity });
+			if (spec.when && !evaluateCondition(spec.when, rollData)) continue;
+			const value = Number(evaluateValue(spec.value, rollData));
+			if (Number.isFinite(value)) modifications.set(type, (modifications.get(type) ?? 0) + (spec.op === 'subtract' ? -value : value));
+		}
+	}
+	if (!modifications.size) return;
+	if (context?.modifications) {
+		for (const [type, modification] of modifications) {
+			context.modifications[type] = (Number(context.modifications[type]) || 0) + modification;
+		}
+		return;
+	}
+	const applyModification = (damage, type = damage.type) => {
+		const modification = modifications.get(type);
+		if (!modification || options.ignore === true || options.ignore?.modification === true || options.ignore?.modification?.has?.(type)) return;
+		const originalValue = damage.value;
+		damage.value = Math.sign(originalValue) !== Math.sign(originalValue + modification) ? 0 : originalValue + modification;
+		modifications.set(type, modification + originalValue - damage.value);
+		damage.active ??= {};
+		(damage.active[type === 'ALL' ? 'all' : 'type'] ??= {}).modification = true;
+	};
+	for (const damage of damages) {
+		if (CONFIG.DND5E.damageTypes[damage.type]?.isPhysical && damage.properties?.size
+			&& actor.system.traits.dm?.bypasses?.intersection(damage.properties).size) continue;
+		applyModification(damage);
+		if (!(damage.type in CONFIG.DND5E.healingTypes)) applyModification(damage, 'ALL');
+	}
 }
 
 function getActivityBonus(activity, actionType, bonusType) {
@@ -861,21 +978,24 @@ function getRaveStorageKeyIndex(key) {
 
 async function migrateLegacyRaveChanges() {
 	const updates = [];
-	for (const effect of getWorldEffects()) {
-		const rows = getRaveChangeRows(effect);
-		if (!rows || typeof rows !== 'object' || !Object.keys(rows).length) continue;
-		const changes = foundry.utils.duplicate(getEffectChanges(effect));
-		let changed = false;
-		for (const index of Object.keys(rows)) {
-			const key = typeof rows[index] === 'string' ? rows[index] : rows[index]?.key;
-			if (!changes[index] || !key) continue;
-			changes[index].key = key;
-			changes[index].type = CHANGE_TYPE;
-			changed = true;
-		}
-		if (changed) updates.push(effect.update({ 'system.changes': changes, [`flags.${MODULE_ID}.-=${CHANGE_ROWS_FLAG}`]: null }));
-	}
+	for (const effect of getWorldEffects()) updates.push(migrateLegacyRaveEffect(effect));
 	await Promise.allSettled(updates);
+}
+
+function migrateLegacyRaveEffect(effect) {
+	if (!effect || effect.pack || effect.compendium?.locked) return;
+	const rows = getRaveChangeRows(effect);
+	if (!rows || typeof rows !== 'object' || !Object.keys(rows).length) return;
+	const changes = foundry.utils.duplicate(getEffectChanges(effect));
+	let changed = false;
+	for (const index of Object.keys(rows)) {
+		const key = typeof rows[index] === 'string' ? rows[index] : rows[index]?.key;
+		if (!changes[index] || !key) continue;
+		changes[index].key = key;
+		changes[index].type = CHANGE_TYPE;
+		changed = true;
+	}
+	if (changed) return effect.update({ 'system.changes': changes, [`flags.${MODULE_ID}.-=${CHANGE_ROWS_FLAG}`]: null });
 }
 
 function* getWorldEffects() {
@@ -887,7 +1007,7 @@ function* getWorldEffects() {
 }
 
 function getEffectChangeIndex(effect, change) {
-	const changes = Array.from(effect?.changes ?? []);
+	const changes = Array.from(getEffectChanges(effect));
 	let index = changes.indexOf(change);
 	if (index < 0) index = changes.findIndex((entry) => entry.key === change.key && entry.value === change.value && entry.type === change.type);
 	return index >= 0 ? index : null;
@@ -1125,9 +1245,13 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 		window: { title: 'RAVE5E.Editor.Title', resizable: true },
 		position: { width: 680, height: 'auto' },
 		actions: {
-			addCondition: ConditionalEditorApp.#addCondition,
+			addRootCondition: ConditionalEditorApp.#addRootCondition,
+			addRootConditionGroup: ConditionalEditorApp.#addRootConditionGroup,
+			addGroupCondition: ConditionalEditorApp.#addGroupCondition,
+			addNestedConditionGroup: ConditionalEditorApp.#addNestedConditionGroup,
 			deleteCondition: ConditionalEditorApp.#deleteCondition,
 			expandField: ConditionalEditorApp.#expandField,
+			toggleConditionGroup: ConditionalEditorApp.#toggleConditionGroup,
 			apply: ConditionalEditorApp.#apply,
 			applyClose: ConditionalEditorApp.#applyClose,
 			reset: ConditionalEditorApp.#reset,
@@ -1142,14 +1266,14 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 	};
 
 	constructor(args = {}, options = {}) {
-		const editorKey = `${args.effect?.uuid ?? args.effect?.id ?? 'active-effect'}.${args.changeIndex ?? 0}`;
+		const editorKey = `${args.effect?.uuid ?? args.effect?.id ?? 'active-effect'}.${args.filterMode ? `filter.${args.changeId ?? args.valueInput?.name ?? 'conditions'}` : args.changeIndex ?? 0}`;
 		super({ ...options, id: getConditionalEditorId(editorKey) });
 		this.editorKey = editorKey;
 		this.updateContext(args);
 	}
 
 	static open(args = {}, options = {}) {
-		const editorKey = `${args.effect?.uuid ?? args.effect?.id ?? 'active-effect'}.${args.changeIndex ?? 0}`;
+		const editorKey = `${args.effect?.uuid ?? args.effect?.id ?? 'active-effect'}.${args.filterMode ? `filter.${args.changeId ?? args.valueInput?.name ?? 'conditions'}` : args.changeIndex ?? 0}`;
 		const existing = conditionalEditorApps.get(editorKey);
 		if (existing?.element?.isConnected) {
 			existing.updateContext(args);
@@ -1170,23 +1294,24 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 		this.valueInput = args.valueInput;
 		this.keyInput = args.keyInput;
 		this.changeIndex = args.changeIndex;
+		this.filterMode = !!args.filterMode;
+		this.rollAutocomplete = !!args.rollAutocomplete;
 		this.savedValue = this.valueInput?.value ?? '';
 	}
 
 	async _prepareContext(options) {
 		const context = await super._prepareContext(options);
-		const draft = parseEditorDraft(this._draftValue ?? this.valueInput.value);
+		const draft = parseEditorDraft(this._draftValue ?? this.valueInput.value, this.filterMode);
 		const header = this.getHeaderData();
 		return foundry.utils.mergeObject(context, {
 			...draft,
 			...header,
+			filterMode: this.filterMode,
+			rollAutocomplete: this.rollAutocomplete,
 			changeLabel: Number.isInteger(header.changeIndex) ? game.i18n.format('RAVE5E.Editor.ChangeIndex', { index: header.changeIndex }) : null,
 			attributeKeyHint: game.i18n.format('RAVE5E.Editor.AttributeKeyHint', { url: DND5E_ACTIVE_EFFECT_WIKI }),
 			operationOptions: OPERATION_OPTIONS.map((option) => ({ ...option, selected: option.value === draft.op })),
-			groupSingle: draft.group === 'single',
-			groupAll: draft.group === 'all',
-			groupAny: draft.group === 'any',
-			conditionRows: new Handlebars.SafeString(draft.conditions.map((condition, index) => renderConditionRow(condition, index)).join('')),
+			conditionTree: new Handlebars.SafeString(draft.nestedConditional ? '' : renderConditionNode(draft.condition, true, !this.filterMode)),
 			operationHint: new Handlebars.SafeString(info('RAVE5E.Editor.Operation.Hint', 'rave5e-editor-detail-tooltip')),
 			valueHint: new Handlebars.SafeString(info('RAVE5E.Editor.Value.Hint')),
 			valueExpandButton: new Handlebars.SafeString(expandButton('RAVE5E.Editor.Value.Label')),
@@ -1207,24 +1332,69 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 		return super.close(options);
 	}
 
-	static #addCondition(event, target) {
+	static #addRootCondition(event, target) {
 		event.preventDefault();
-		const form = target.closest('form');
-		const list = form.querySelector('.rave5e-condition-list');
-		list?.insertAdjacentHTML('beforeend', renderConditionRow());
-		list?.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
-		initializeEditorAutocomplete(this.activeEffectApp, this.element);
-		updateConditionRemoveButtons(form);
-		syncEditorAdvancedJson(this.element);
+		const root = this.element.querySelector('.rave5e-condition-root');
+		const list = root.classList.contains('rave5e-condition-group') ? root.querySelector(':scope > .rave5e-condition-list') : null;
+		if (list) {
+			expandConditionGroup(root);
+			list.insertAdjacentHTML('beforeend', renderConditionRow());
+		}
+		else root.outerHTML = renderConditionGroup({ o: 'AND', v: [collectConditionRow(root, true), { k: '', o: '', v: '' }] }, true);
+		finishConditionEditorMutation(this);
+	}
+
+	static #addRootConditionGroup(event, target) {
+		event.preventDefault();
+		const root = this.element.querySelector('.rave5e-condition-root');
+		const list = root.classList.contains('rave5e-condition-group') ? root.querySelector(':scope > .rave5e-condition-list') : null;
+		if (list) {
+			expandConditionGroup(root);
+			list.insertAdjacentHTML('beforeend', renderConditionGroup());
+		}
+		else root.outerHTML = renderConditionGroup({ o: 'AND', v: [collectConditionRow(root, true)] }, true);
+		finishConditionEditorMutation(this);
+	}
+
+	static #addGroupCondition(event, target) {
+		event.preventDefault();
+		const group = target.closest('.rave5e-condition-group');
+		const list = group?.querySelector(':scope > .rave5e-condition-list');
+		if (!list) return;
+		expandConditionGroup(group);
+		list.insertAdjacentHTML('beforeend', renderConditionRow());
+		finishConditionEditorMutation(this);
+	}
+
+	static #addNestedConditionGroup(event, target) {
+		event.preventDefault();
+		const group = target.closest('.rave5e-condition-group');
+		const list = group?.querySelector(':scope > .rave5e-condition-list');
+		if (!list) return;
+		expandConditionGroup(group);
+		list.insertAdjacentHTML('beforeend', renderConditionGroup());
+		finishConditionEditorMutation(this);
+	}
+
+	static #toggleConditionGroup(event, target) {
+		event.preventDefault();
+		const list = target.closest('.rave5e-condition-group')?.querySelector(':scope > .rave5e-condition-list');
+		if (!list) return;
+		list.hidden = !list.hidden;
+		const actions = target.closest('.rave5e-condition-group')?.querySelector(':scope > .rave5e-condition-group-actions');
+		if (actions) actions.hidden = list.hidden;
+		target.querySelector('i')?.classList.toggle('fa-chevron-right', list.hidden);
+		target.querySelector('i')?.classList.toggle('fa-chevron-down', !list.hidden);
 	}
 
 	static #deleteCondition(event, target) {
 		event.preventDefault();
-		const form = target.closest('form');
-		target.closest('.rave5e-condition-row')?.remove();
-		if (!form.querySelector('.rave5e-condition-row')) form.querySelector('.rave5e-condition-list')?.insertAdjacentHTML('beforeend', renderConditionRow());
+		const node = target.closest('.rave5e-condition-row, .rave5e-condition-group');
+		if (node?.classList.contains('rave5e-condition-root')) {
+			if (hasConditionGroupInput(node)) return;
+			node.outerHTML = renderConditionRow(DEFAULT_CONDITION_ROW, 0, true);
+		} else node?.remove();
 		initializeEditorAutocomplete(this.activeEffectApp, this.element);
-		updateConditionRemoveButtons(form);
 		syncEditorAdvancedJson(this.element);
 	}
 
@@ -1250,7 +1420,8 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 		const wasNested = isNestedConditionalEditor(form);
 		const result = await this._save(form);
 		if (!result) return;
-		if (wasNested !== hasNestedConditionGroup(result.when)) await this.render({ force: true });
+		const condition = this.filterMode ? result : result.when;
+		if (wasNested !== hasUnsupportedConditionGroup(condition)) await this.render({ force: true });
 	}
 
 	static async #applyClose(event, target) {
@@ -1270,13 +1441,17 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 	}
 
 	async _save(form) {
-		const result = collectEditorDraft(form);
-		if (!isObject(result)) return;
+		if (this.effect?.compendium?.locked || this.activeEffectApp?.isEditable === false) return;
+		let result = collectEditorDraft(form);
+		if (!(this.filterMode ? Array.isArray(result) || isObject(result) : isObject(result))) return;
+		if (!validateAdvancedJson(form)) return;
+		if (this.filterMode && !isValidDnd5eFilter(result, false)) return;
+		if (!this.filterMode && result.when) result = { ...result, when: normalizeDnd5eFilter(result.when) };
 		this.savedValue = JSON.stringify(result);
 		this.valueInput.value = this.savedValue;
 		this.valueInput.dispatchEvent(new Event('input', { bubbles: true }));
 		this.valueInput.dispatchEvent(new Event('change', { bubbles: true }));
-		await this.#ensureEffectChangeUpdated();
+		if (!this.filterMode) await this.#ensureEffectChangeUpdated();
 		return result;
 	}
 
@@ -1303,40 +1478,78 @@ class ConditionalEditorApp extends HandlebarsApplicationMixin(ApplicationV2) {
 	}
 }
 
-function parseEditorDraft(value) {
-	let spec = { op: 'add', value: 0, when: { path: '' } };
+function parseEditorDraft(value, filterMode = false) {
+	if (filterMode) {
+		let filter = {};
+		let invalid = false;
+		try {
+			const parsed = typeof value === 'string' ? (value ? JSON.parse(value) : {}) : value;
+			if (Array.isArray(parsed) || isObject(parsed)) filter = parsed;
+			else invalid = true;
+		} catch (_err) {
+			invalid = true;
+		}
+		return {
+			condition: filter,
+			nestedConditional: invalid || hasUnsupportedConditionGroup(filter) || !isValidDnd5eFilter(filter, false),
+			advanced: invalid ? `${value ?? ''}` : JSON.stringify(filter),
+		};
+	}
+	let spec = { op: 'add', value: 0, when: { k: '', o: '', v: '' } };
+	let invalid = false;
 	try {
 		const parsed = typeof value === 'string' ? (value ? JSON.parse(value) : null) : value;
 		if (isObject(parsed)) spec = { ...spec, ...parsed };
-	} catch (_err) {}
+		else if (value) invalid = true;
+	} catch (_err) { invalid = true; }
 
+	spec.when = normalizeDnd5eFilter(spec.when);
 	return {
 		op: OPS.has(spec.op) ? spec.op : 'add',
-		value: stringifyEditorValue(spec.value ?? 0),
+		value: stringifyEditorValue(spec.value),
 		runtimeOnly: !!spec.runtimeOnly,
-		group: getConditionGroup(spec.when),
-		conditions: getConditionRows(spec.when),
-		nestedConditional: hasNestedConditionGroup(spec.when),
-		advanced: JSON.stringify(spec),
+		phase: spec.phase,
+		condition: spec.when,
+		nestedConditional: invalid || !OPS.has(spec.op) || hasUnsupportedConditionGroup(spec.when),
+		advanced: invalid ? (typeof value === 'string' ? value : JSON.stringify(value)) : JSON.stringify(spec),
 	};
 }
 
 function hasNestedConditionGroup(condition, nested = false) {
-	if (!isObject(condition)) return false;
-	const children = Array.isArray(condition.all) ? condition.all : Array.isArray(condition.any) ? condition.any : null;
+	if (!Array.isArray(condition) && !isObject(condition)) return false;
+	const children = Array.isArray(condition) ? condition
+		: Array.isArray(condition.v) && ['AND', 'OR'].includes(condition.o) ? condition.v
+		: null;
 	if (children) return nested || children.some((child) => hasNestedConditionGroup(child, true));
-	return isObject(condition.not) && hasNestedConditionGroup(condition.not, true);
+	if (condition.o === 'NOT') return !isObject(condition.v) || hasNestedConditionGroup(condition.v, nested);
+	if (['AND', 'NAND', 'OR', 'NOR', 'XOR'].includes(condition.o)) return true;
+	return typeof condition.o === 'string' && !CONDITION_OPERATORS.includes(condition.o);
+}
+
+function hasUnsupportedConditionGroup(condition) {
+	if (Array.isArray(condition)) return condition.some(hasUnsupportedConditionGroup);
+	if (!isObject(condition)) return condition != null && condition !== false;
+	if (foundry.utils.isEmpty(condition)) return false;
+	if (condition.k === '' && condition.o === '' && condition.v === '') return false;
+	if (typeof condition.path === 'string') return true;
+	if (Array.isArray(condition.all) || Array.isArray(condition.any) || condition.not !== undefined) return true;
+	if (CONDITION_GROUP_OPERATORS.includes(condition.o)) return !Array.isArray(condition.v) || condition.v.some(hasUnsupportedConditionGroup);
+	if (condition.o === 'NOT') return !isObject(condition.v) || condition.v.o === 'NOT' || CONDITION_GROUP_OPERATORS.includes(condition.v.o) || hasUnsupportedConditionGroup(condition.v);
+	if (!isValidDnd5eFilter(condition)) return true;
+	return !CONDITION_OPERATORS.includes(condition.o ?? 'exact');
 }
 
 // TODO: Revisit rendering condition rows as a Handlebars template part.
-function renderConditionRow(condition = DEFAULT_CONDITION_ROW, index = 0) {
+function renderConditionNode(condition, root = false, allowRave = true) {
+	if (Array.isArray(condition) || CONDITION_GROUP_OPERATORS.includes(condition?.o)) return renderConditionGroup(condition, root, allowRave);
+	return renderConditionRow(getConditionRow(condition), 0, root, allowRave);
+}
+
+function renderConditionRow(condition = DEFAULT_CONDITION_ROW, index = 0, root = false, allowRave = true) {
 	return `
-    <fieldset class="rave5e-condition-row">
+    <fieldset class="rave5e-condition-row${root ? ' rave5e-condition-root' : ''}">
       <legend>
         <span>${localize('RAVE5E.Editor.Condition.Label')}</span>
-        <button type="button" class="unbutton control-button rave5e-condition-add" data-action="addCondition" data-tooltip="${escapeHTML(localize('RAVE5E.Editor.Condition.Add'))}" aria-label="${escapeHTML(localize('RAVE5E.Editor.Condition.Add'))}">
-          <i class="fas fa-plus" inert></i>
-        </button>
       </legend>
       <section class="rave5e-condition-grid rave5e-condition-grid-condition">
         <div class="form-group">
@@ -1349,13 +1562,13 @@ function renderConditionRow(condition = DEFAULT_CONDITION_ROW, index = 0) {
         <div class="form-group">
 		  <label>${localize('RAVE5E.Editor.Operator.Label')} ${info('RAVE5E.Editor.Operator.Hint', 'rave5e-editor-detail-tooltip')}</label>
           <div class="form-fields">
-            <select name="condition-operator">${CONDITION_OPERATOR_OPTIONS.map((op) => `<option value="${op.value}" title="${escapeHTML(localize(op.hint))}"${op.value === condition.operator ? ' selected' : ''}>${localize(op.label)}</option>`).join('')}</select>
+			<select name="condition-operator"><option value=""${condition.operator ? '' : ' selected'}></option>${CONDITION_OPERATOR_OPTIONS.filter((op) => allowRave || !op.value.startsWith('rave')).map((op) => `<option value="${op.value}" title="${escapeHTML(localize(op.hint))}"${op.value === condition.operator ? ' selected' : ''}>${op.label}</option>`).join('')}</select>
           </div>
         </div>
-		<div class="form-group rave5e-condition-compare-group"${['truthy', 'exists'].includes(condition.operator) ? ' hidden' : ''}>
+		<div class="form-group rave5e-condition-compare-group">
           <label>${localize('RAVE5E.Editor.Compare.Label')} ${info('RAVE5E.Editor.Compare.Hint')}</label>
           <div class="form-fields rave5e-inline-field">
-            <input type="text" name="condition-compare" value="${escapeHTML(condition.compare)}" placeholder="${escapeHTML(getConditionComparePlaceholder(condition.operator))}">
+			<input type="text" name="condition-compare" value="${escapeHTML(condition.compare)}" data-missing-value="${condition.missingValue ? 'true' : 'false'}" placeholder="${escapeHTML(getConditionComparePlaceholder(condition.operator))}">
             ${expandButton('RAVE5E.Editor.Compare.Label')}
           </div>
         </div>
@@ -1363,13 +1576,49 @@ function renderConditionRow(condition = DEFAULT_CONDITION_ROW, index = 0) {
           <label class="rave5e-conditional-editor-toggle" data-tooltip="${escapeHTML(localize('RAVE5E.Editor.Not.Hint'))}">
             <input type="checkbox" name="condition-negate"${condition.negate ? ' checked' : ''}> ${localize('RAVE5E.Editor.Not.Label')} ${info('RAVE5E.Editor.Not.Hint')}
           </label>
-          <button type="button" class="unbutton control-button rave5e-condition-remove" data-action="deleteCondition" data-tooltip="${escapeHTML(localize('RAVE5E.Editor.Condition.Remove'))}" aria-label="${escapeHTML(localize('RAVE5E.Editor.Condition.Remove'))}"${index === 0 ? ' disabled' : ''}>
+          <button type="button" class="unbutton control-button rave5e-condition-remove" data-action="deleteCondition" data-tooltip="${escapeHTML(localize('RAVE5E.Editor.Condition.Remove'))}" aria-label="${escapeHTML(localize('RAVE5E.Editor.Condition.Remove'))}"${root ? ' hidden' : ''}>
             <i class="fa-solid fa-trash" inert></i>
           </button>
         </div>
       </section>
     </fieldset>
   `;
+}
+
+function renderConditionGroup(condition = { o: 'AND', v: [{ k: '', o: '', v: '' }] }, root = false, allowRave = true) {
+	const operator = Array.isArray(condition) ? 'AND' : CONDITION_GROUP_OPERATORS.includes(condition?.o) ? condition.o : 'AND';
+	const children = Array.isArray(condition) ? condition : CONDITION_GROUP_OPERATORS.includes(condition?.o) ? condition.v : foundry.utils.isEmpty(condition) ? [] : [condition];
+	const rows = children.length ? children : [{ k: '', o: '', v: '' }];
+	const radioName = `condition-group-operator-${foundry.utils.randomID()}`;
+	return `
+		<fieldset class="rave5e-condition-group${root ? ' rave5e-condition-root' : ''}">
+			<legend>
+				<button type="button" class="unbutton control-button" data-action="toggleConditionGroup" data-tooltip="${escapeHTML(localize('RAVE5E.Editor.Condition.ToggleGroup'))}" aria-label="${escapeHTML(localize('RAVE5E.Editor.Condition.ToggleGroup'))}"><i class="fa-solid fa-chevron-down" inert></i></button>
+				<span>${localize('RAVE5E.Editor.Condition.Group')}</span>
+				${CONDITION_GROUP_OPERATORS.map((value) => `<label data-tooltip="${escapeHTML(localize(`RAVE5E.Editor.Group.${value}Hint`))}"><input type="radio" name="${radioName}" data-condition-group-operator value="${value}"${operator === value ? ' checked' : ''}> ${value}</label>`).join('')}
+				<button type="button" class="unbutton control-button${root ? ' rave5e-root-group-remove' : ''}" data-action="deleteCondition" data-tooltip="${escapeHTML(localize('RAVE5E.Editor.Condition.RemoveGroup'))}" aria-label="${escapeHTML(localize('RAVE5E.Editor.Condition.RemoveGroup'))}"><i class="fa-solid fa-trash" inert></i></button>
+			</legend>
+			<div class="rave5e-condition-list">${rows.map((child) => renderConditionNode(child, false, allowRave)).join('')}</div>
+			<div class="rave5e-condition-group-actions">
+				<button type="button" data-action="addGroupCondition"><i class="fas fa-plus"></i> ${localize('RAVE5E.Editor.Condition.Add')}</button>
+				<button type="button" data-action="addNestedConditionGroup"><i class="fas fa-folder-plus"></i> ${localize('RAVE5E.Editor.Condition.AddNestedGroup')}</button>
+			</div>
+		</fieldset>`;
+}
+
+function expandConditionGroup(group) {
+	const list = group.querySelector(':scope > .rave5e-condition-list');
+	const actions = group.querySelector(':scope > .rave5e-condition-group-actions');
+	if (list) list.hidden = false;
+	if (actions) actions.hidden = false;
+	group.querySelector(':scope > legend [data-action="toggleConditionGroup"] i')?.classList.replace('fa-chevron-right', 'fa-chevron-down');
+}
+
+function finishConditionEditorMutation(app) {
+	initializeEditorAutocomplete(app.activeEffectApp, app.element);
+	syncEditorAdvancedJson(app.element);
+	const tree = app.element.querySelector('.rave5e-condition-tree');
+	tree?.scrollTo({ top: tree.scrollHeight, behavior: 'smooth' });
 }
 
 function expandButton(labelKey) {
@@ -1422,16 +1671,18 @@ async function openRaveReadme() {
 function collectEditorDraft(form) {
 	const advancedInput = form.elements.advanced;
 	const advanced = advancedInput.value.trim();
-	if (advanced && isNestedConditionalEditor(form)) {
+	if (isNestedConditionalEditor(form)) {
 		try {
 			const parsed = JSON.parse(advanced);
-			if (isObject(parsed)) return parsed;
+			if (Array.isArray(parsed) || isObject(parsed)) return parsed;
 		} catch (_err) {}
+		validateAdvancedJson(form);
+		return null;
 	}
 	if (advanced && advanced !== advancedInput.dataset.original) {
 		try {
 			const parsed = JSON.parse(advanced);
-			if (isObject(parsed)) return parsed;
+			if (Array.isArray(parsed) || isObject(parsed)) return parsed;
 		} catch (_err) {}
 		validateAdvancedJson(form);
 		return null;
@@ -1440,29 +1691,47 @@ function collectEditorDraft(form) {
 }
 
 function collectEditorFields(form) {
-	const conditions = Array.from(form.querySelectorAll('.rave5e-condition-row')).map((row) => {
-		const condition = { path: row.querySelector(`[name="condition-path"]`)?.value.trim() ?? '' };
-		const operator = row.querySelector(`[name="condition-operator"]`)?.value ?? 'truthy';
-		if (operator === 'exists') condition.exists = true;
-		else if (operator !== 'truthy') condition[operator] = parseEditorValue(row.querySelector(`[name="condition-compare"]`)?.value);
-		return row.querySelector(`[name="condition-negate"]`)?.checked ? { not: condition } : condition;
-	});
-	const group = form.elements.group?.value ?? 'single';
-	const when =
-		group === 'all' ? { all: conditions }
-		: group === 'any' ? { any: conditions }
-		: conditions[0];
+	const collectGroup = (group, root = false) => {
+		const conditions = Array.from(group.querySelector(':scope > .rave5e-condition-list')?.children ?? []).map((node) =>
+			node.classList.contains('rave5e-condition-group') ? collectGroup(node) : collectConditionRow(node)).filter(Boolean);
+		return { o: group.querySelector(':scope > legend [data-condition-group-operator]:checked')?.value ?? 'AND', v: conditions };
+	};
+	const root = form.querySelector('.rave5e-condition-root');
+	const when = root.classList.contains('rave5e-condition-group') ? collectGroup(root, true) : collectConditionRow(root, true);
+	if (form.elements.filterMode?.value === 'true') return when.k || when.o ? when : {};
+	let original = {};
+	try { original = JSON.parse(form.elements.advanced?.dataset.original ?? '{}'); } catch (_err) {}
 	const spec = {
+		...original,
 		op: form.elements.op.value,
 		value: parseEditorValue(form.elements.value.value),
 		when,
 	};
-	try {
-		const advanced = JSON.parse(form.elements.advanced?.dataset.original ?? '{}');
-		if (typeof advanced.base === 'boolean') spec.base = advanced.base;
-	} catch (_err) {}
 	if (form.elements.runtimeOnly?.checked) spec.runtimeOnly = true;
+	else delete spec.runtimeOnly;
 	return spec;
+}
+
+function collectConditionRow(row, incomplete = false) {
+	const condition = {
+		k: row.querySelector(`[name="condition-path"]`)?.value.trim() ?? '',
+		o: row.querySelector(`[name="condition-operator"]`)?.value ?? '',
+	};
+	if (!incomplete && (!condition.k || !condition.o)) return null;
+	const input = row.querySelector(`[name="condition-compare"]`);
+	if (!condition.k && !condition.o && !input?.value.trim() && !row.querySelector(`[name="condition-negate"]`)?.checked) return incomplete ? {} : null;
+	if (!(input?.dataset.missingValue === 'true' && input.value === '')) {
+		condition.v = condition.o === 'empty' && !input?.value.trim() ? true : parseEditorValue(input?.value);
+	}
+	return row.querySelector(`[name="condition-negate"]`)?.checked ? { o: 'NOT', v: condition } : condition;
+}
+
+function hasConditionGroupInput(group) {
+	return Array.from(group.querySelectorAll('.rave5e-condition-row')).some((row) =>
+		row.querySelector('[name="condition-path"]')?.value.trim()
+		|| row.querySelector('[name="condition-operator"]')?.value
+		|| row.querySelector('[name="condition-compare"]')?.value.trim()
+		|| row.querySelector('[name="condition-negate"]')?.checked);
 }
 
 function initializeEditorAutocomplete(app, root) {
@@ -1486,10 +1755,14 @@ function initializeConditionPathAutocomplete(app, root, input) {
 		},
 	});
 	const activateAutocomplete = () => {
-		const entries = buildActorPathAutocompleteEntries(getEffectActor(app.document));
+		const effect = app.effect ?? app.document;
+		const actor = getEffectActor(effect);
+		const entries = buildActorPathAutocompleteEntries(actor, { map: true });
+		if (getEditorForm(root)?.elements.rollAutocomplete?.value === 'true') addRollPathAutocompleteEntries(entries, effect, actor);
 		const prefix = getAutocompletePrefix(input);
 		const normalizedPrefix = prefix.toLowerCase();
-		const filteredEntries = (prefix ? entries.filter((entry) => entry.identifier.toLowerCase().includes(normalizedPrefix)) : entries).slice(0, 40);
+		const values = Array.from(entries.values()).sort((a, b) => a.identifier.localeCompare(b.identifier));
+		const filteredEntries = (prefix ? values.filter((entry) => entry.identifier.toLowerCase().includes(normalizedPrefix)) : values).slice(0, 40);
 		if (!filteredEntries.length) return autocomplete.dismiss();
 		autocomplete.activate(input, filteredEntries, { prefix });
 		configureAutocompleteMenu(autocomplete, filteredEntries);
@@ -1502,16 +1775,12 @@ function initializeConditionPathAutocomplete(app, root, input) {
 function initializeConditionRowControls(app, root) {
 	const form = getEditorForm(root);
 	if (!form) return;
+	if (form.elements.filterMode?.value === 'true') form.querySelectorAll('[name="condition-operator"] option').forEach((option) => {
+		if (option.value.startsWith('rave')) option.remove();
+	});
 	form.querySelectorAll('.rave5e-condition-path').forEach((input) => initializeConditionPathAutocomplete(app, root, input));
 	if (form.dataset.rave5eConditionRowsReady) return;
 	form.dataset.rave5eConditionRowsReady = 'true';
-	form.querySelector(`[name="group"]`)?.addEventListener('change', () => {
-		normalizeConditionRowsForGroup(form);
-		updateConditionRemoveButtons(form);
-		syncEditorAdvancedJson(root);
-	});
-	normalizeConditionRowsForGroup(form);
-	updateConditionRemoveButtons(form);
 }
 
 function updateConditionRemoveButtons(form) {
@@ -1559,7 +1828,7 @@ function updateConditionCompareVisibility(form) {
 		const group = row.querySelector('.rave5e-condition-compare-group');
 		const input = row.querySelector(`[name="condition-compare"]`);
 		if (!input) return;
-		const disabled = ['truthy', 'exists'].includes(operator);
+		const disabled = false;
 		if (group) group.hidden = disabled;
 		input.disabled = disabled;
 		input.placeholder = getConditionComparePlaceholder(operator);
@@ -1576,16 +1845,25 @@ function getConditionComparePlaceholder(operator) {
 		case 'lte':
 			return 'Number';
 		case 'in':
+		case 'hasany':
+		case 'hasall':
+		case 'subsetof':
 			return '["variable1", "variable2"]';
-		case 'includes':
+		case 'contains':
+		case 'icontains':
+		case 'startswith':
+		case 'istartswith':
+		case 'endswith':
+		case 'iendswith':
+		case 'has':
 			return 'variable';
-		case 'eq':
-		case 'ne':
+		case 'exact':
 			return 'value';
-		case 'truthy':
-			return 'Value must be truthy';
-		case 'exists':
-			return 'Path must be present';
+		case 'empty':
+		case 'raveExists':
+		case 'raveDefined':
+		case 'raveTruthy':
+			return 'true / false';
 		default:
 			return '';
 	}
@@ -1595,7 +1873,11 @@ function syncEditorAdvancedJson(root) {
 	const form = getEditorForm(root);
 	const advanced = form?.elements?.advanced;
 	if (!form || !advanced) return;
+	const rootGroup = form.querySelector('.rave5e-condition-group.rave5e-condition-root');
+	const rootRemove = rootGroup?.querySelector(':scope > legend > .rave5e-root-group-remove');
+	if (rootRemove) rootRemove.hidden = hasConditionGroupInput(rootGroup);
 	if (isNestedConditionalEditor(form)) {
+		if (form.elements.filterMode?.value === 'true') return validateAdvancedJson(root);
 		try {
 			const value = JSON.parse(advanced.value);
 			value.op = form.elements.op.value;
@@ -1624,9 +1906,14 @@ function validateAdvancedJson(root) {
 	if (!advanced || !warning) return true;
 	const value = advanced.value.trim();
 	let message = '';
-	if (value && value !== advanced.dataset.original) {
+	if (value) {
 		try {
-			if (!isObject(JSON.parse(value))) message = localize('RAVE5E.Editor.GeneratedJSON.ObjectWarning');
+			const parsed = JSON.parse(value);
+			if (form.elements.filterMode?.value === 'true') {
+				if (!isValidDnd5eFilter(parsed, false)) message = localize('RAVE5E.Editor.GeneratedJSON.FilterWarning');
+			} else if (!isObject(parsed)) message = localize('RAVE5E.Editor.GeneratedJSON.ObjectWarning');
+			else if (!OPS.has(parsed.op) || (parsed.base !== undefined && typeof parsed.base !== 'boolean')) message = localize('RAVE5E.Editor.GeneratedJSON.SpecWarning');
+			else if (parsed.when && !isValidDnd5eFilter(normalizeDnd5eFilter(parsed.when))) message = localize('RAVE5E.Editor.GeneratedJSON.FilterWarning');
 		} catch (err) {
 			message = game.i18n.format('RAVE5E.Editor.GeneratedJSON.InvalidWarning', { message: err.message });
 		}
@@ -1642,47 +1929,48 @@ function getEditorForm(root) {
 }
 
 function getConditionOperator(condition) {
-	for (const operator of CONDITION_OPERATORS) {
-		if (operator !== 'truthy' && operator in condition) return operator;
-	}
-	return 'truthy';
+	if (!condition || foundry.utils.isEmpty(condition) || condition.o === '') return '';
+	return CONDITION_OPERATORS.includes(condition?.o) ? condition.o : 'exact';
 }
 
 function getConditionGroup(condition) {
-	if (Array.isArray(condition?.any)) return 'any';
-	if (Array.isArray(condition?.all)) return 'all';
+	if (Array.isArray(condition)) return 'all';
+	if (condition?.o === 'OR' && Array.isArray(condition.v)) return 'any';
+	if (condition?.o === 'AND' && Array.isArray(condition.v)) return 'all';
 	return 'single';
 }
 
 function getConditionRows(condition) {
 	const source =
-		Array.isArray(condition?.any) ? condition.any
-		: Array.isArray(condition?.all) ? condition.all
+		Array.isArray(condition) ? condition
+		: ['AND', 'OR'].includes(condition?.o) && Array.isArray(condition.v) ? condition.v
 		: [condition];
-	const rows = source.map(getConditionRow).filter((row) => row.path || row.operator !== 'truthy' || row.compare);
+	const rows = source.map(getConditionRow).filter((row) => row.path || row.operator !== 'exact' || row.compare);
 	return rows.length ? rows : [{ ...DEFAULT_CONDITION_ROW }];
 }
 
 function getConditionRow(condition) {
 	let negate = false;
 	let row = isObject(condition) ? condition : {};
-	if (isObject(row.not)) {
+	if (row.o === 'NOT' && isObject(row.v)) {
 		negate = true;
-		row = row.not;
+		row = row.v;
 	}
 	const operator = getConditionOperator(row);
-	if (operator === 'exists' && row.exists === false) negate = !negate;
 	return {
-		path: typeof row.path === 'string' ? row.path : '',
+		path: typeof row.k === 'string' ? row.k : '',
 		operator,
-		compare: operator === 'exists' ? '' : stringifyEditorValue(row[operator]),
+		compare: operator ? stringifyEditorValue(row.v) : '',
+		missingValue: !Object.hasOwn(row, 'v'),
 		negate,
 	};
 }
 
 function stringifyEditorValue(value) {
 	if (value === undefined) return '';
-	if (typeof value === 'string') return value;
+	if (typeof value === 'string') {
+		try { JSON.parse(value); } catch (_err) { if (value.trim() === value && value !== '') return value; }
+	}
 	return JSON.stringify(value);
 }
 
@@ -1769,10 +2057,22 @@ function getChangeIndex(row, input, app) {
 	return index >= 0 ? index : null;
 }
 
-function buildActorPathAutocompleteEntries(actor) {
+function buildActorPathAutocompleteEntries(actor, { map = false } = {}) {
 	const entries = new Map();
 	addPathEntries(entries, actor?.getRollData?.() ?? {}, localize('RAVE5E.Editor.Autocomplete.ActorRollData'));
-	for (const path of ['attributes.encumbrance.pct', 'attributes.hd.pct', 'attributes.hp.effectiveMax', 'attributes.hp.max', 'attributes.hp.pct']) addRaveAutocompleteEntry(entries, path, '**');
+	for (const path of [
+		'attributes.ac.equippedArmor',
+		'attributes.ac.equippedArmor.type.value',
+		'attributes.ac.equippedArmor.system.type.value',
+		'attributes.ac.equippedShield',
+		'attributes.ac.equippedShield.type.value',
+		'attributes.ac.equippedShield.system.type.value',
+		'attributes.encumbrance.pct',
+		'attributes.hd.pct',
+		'attributes.hp.effectiveMax',
+		'attributes.hp.max',
+		'attributes.hp.pct',
+	]) addRaveAutocompleteEntry(entries, path, '**');
 	for (const path of [
 		'effects.names',
 		'items.names',
@@ -1792,12 +2092,6 @@ function buildActorPathAutocompleteEntries(actor) {
 		'activity.id',
 		'activity.type',
 		'activity.uuid',
-		'attributes.ac.equippedArmor',
-		'attributes.ac.equippedArmor.type.value',
-		'attributes.ac.equippedArmor.system.type.value',
-		'attributes.ac.equippedShield',
-		'attributes.ac.equippedShield.type.value',
-		'attributes.ac.equippedShield.system.type.value',
 		'gridDistance',
 		'item.name',
 		'item.identifier',
@@ -1822,7 +2116,7 @@ function buildActorPathAutocompleteEntries(actor) {
 		'item.attuned',
 	])
 		addAutocompleteEntry(entries, path, localize('RAVE5E.Editor.Autocomplete.CommonActorPath'));
-	return Array.from(entries.values()).sort((a, b) => a.identifier.localeCompare(b.identifier));
+	return map ? entries : Array.from(entries.values()).sort((a, b) => a.identifier.localeCompare(b.identifier));
 }
 
 function getEffectActor(effect) {
@@ -1834,6 +2128,13 @@ function getEffectItem(effect) {
 }
 
 function getEffectContextItem(effect) {
+	const actor = getEffectActor(effect);
+	for (const uuid of [effect?.origin, effect?.flags?.dnd5e?.dependentOn]) {
+		if (!uuid?.startsWith(`${actor?.uuid}.Item.`)) continue;
+		const itemId = uuid.slice(`${actor.uuid}.Item.`.length).split('.')[0];
+		const item = actor.items?.get(itemId);
+		if (item) return item;
+	}
 	const origin = getEffectOriginDocument(effect);
 	if (origin?.documentName === 'Item') return origin;
 	if (origin?.parent?.documentName === 'Item') return origin.parent;
@@ -1901,6 +2202,20 @@ function addAutocompleteEntry(entries, identifier, source) {
 function addRaveAutocompleteEntry(entries, identifier, detail = RAVE_HANDLING_LABEL) {
 	if (!identifier) return;
 	entries.set(identifier, { identifier, label: identifier, source: MODULE_ID, detail });
+}
+
+function addRollPathAutocompleteEntries(entries, effect, actor) {
+	const source = localize('RAVE5E.Editor.Autocomplete.RuntimeRollData');
+	for (const path of ['roll.ability', 'roll.attackMode', 'roll.item', 'roll.item.name', 'roll.item.identifier', 'roll.item.type', 'roll.scaling']) {
+		addAutocompleteEntry(entries, path, source);
+	}
+	const items = new Set([getEffectContextItem(effect), ...Array.from(actor?.items ?? [])]);
+	for (const item of items) {
+		if (!item) continue;
+		try {
+			addPathEntries(entries, item.getRollData?.({ roll: true })?.roll ?? {}, source, 'roll');
+		} catch (_err) {}
+	}
 }
 
 function addNamedRaveAutocompleteEntry(entries, identifier, name) {
@@ -1979,6 +2294,7 @@ function applyConditionalChange(actor, change, { field, replacementData, modifyT
 	const spec = parseSpec(change);
 	if (!spec) return;
 	if (spec.runtimeOnly) return;
+	if (spec.phase === DAMAGE_CALCULATION_PHASE) return;
 	if (isActivityBonusKey(change.key) && specUsesRuntimeRollContext(spec)) return;
 	if (spec.when && !evaluateCondition(spec.when, rollData)) {
 		return;
@@ -2063,7 +2379,8 @@ function parseSpec(change) {
 	if (!isObject(spec)) return warn(change, 'value must be a JSON object');
 	if (!OPS.has(spec.op)) return warn(change, `unsupported op "${spec.op}"`);
 	if (spec.base !== undefined && typeof spec.base !== 'boolean') return warn(change, 'base must be a boolean');
-	if (spec.when && !isObject(spec.when)) return warn(change, 'when must be an object');
+	if (spec.when && !Array.isArray(spec.when) && !isObject(spec.when)) return warn(change, 'when must be an object or array');
+	if (spec.when) spec = { ...spec, when: normalizeDnd5eFilter(spec.when) };
 	return spec;
 }
 
@@ -2072,8 +2389,9 @@ function specUsesRuntimeRollContext(spec) {
 }
 
 function objectHasPathRoot(value, roots, depth = 0) {
-	if (depth > MAX_DEPTH || !isObject(value)) return false;
-	if (typeof value.path === 'string' && roots.has(value.path.split('.')[0])) return true;
+	if (depth > MAX_DEPTH || (!Array.isArray(value) && !isObject(value))) return false;
+	const path = typeof value.k === 'string' ? value.k : value.path;
+	if (typeof path === 'string' && roots.has(path.split('.')[0])) return true;
 	for (const entry of Object.values(value)) {
 		if (Array.isArray(entry)) {
 			if (entry.some((item) => objectHasPathRoot(item, roots, depth + 1))) return true;
@@ -2083,32 +2401,8 @@ function objectHasPathRoot(value, roots, depth = 0) {
 }
 
 function evaluateCondition(condition, data, depth = 0) {
-	if (depth > MAX_DEPTH || !isObject(condition)) return false;
-
-	if (Array.isArray(condition.all)) return condition.all.every((c) => evaluateCondition(c, data, depth + 1));
-	if (Array.isArray(condition.any)) return condition.any.some((c) => evaluateCondition(c, data, depth + 1));
-	if (condition.not !== undefined) {
-		if (isObject(condition.not) && typeof condition.not.path === 'string' && !('exists' in condition.not)) {
-			if (readPath(data, condition.not.path) === undefined) return false;
-		}
-		return !evaluateCondition(condition.not, data, depth + 1);
-	}
-	if (typeof condition.path !== 'string') return false;
-
-	const value = readPath(data, condition.path);
-	if ('exists' in condition) return pathExists(data, condition.path) === Boolean(condition.exists);
-	if (value === undefined) return false;
-
-	if ('eq' in condition) return value === condition.eq;
-	if ('ne' in condition) return value !== condition.ne;
-	if ('gt' in condition) return compare(value, condition.gt, (a, b) => a > b);
-	if ('gte' in condition) return compare(value, condition.gte, (a, b) => a >= b);
-	if ('lt' in condition) return compare(value, condition.lt, (a, b) => a < b);
-	if ('lte' in condition) return compare(value, condition.lte, (a, b) => a <= b);
-	if (Array.isArray(condition.in)) return condition.in.includes(value);
-	if ('includes' in condition) return hasValue(value, condition.includes);
-
-	return Boolean(value);
+	if (depth > MAX_DEPTH || (!Array.isArray(condition) && !isObject(condition))) return false;
+	return evaluateDnd5eFilter(normalizeDnd5eFilter(condition), data, { readPath, pathExists });
 }
 
 function evaluateValue(expression, data, depth = 0) {
@@ -2270,9 +2564,11 @@ function addItemContext(data, item) {
 		identifier: item.identifier,
 		id: item.id,
 		uuid: item.uuid,
+		img: item.img,
 		system: item.system,
 		...system,
 		type: item.type,
+		itemType: item.type,
 		systemType: system.type,
 		uses: getItemUsesContext(item.system?.uses),
 	});

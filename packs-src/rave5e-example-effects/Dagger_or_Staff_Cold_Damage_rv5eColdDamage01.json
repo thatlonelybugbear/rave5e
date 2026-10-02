@@ -8,8 +8,8 @@
   "system": {
     "changes": [
       {
-        "key": "flags.rave5e.changes.0",
-        "type": "custom",
+        "key": "system.bonuses.mwak.damage",
+        "type": "rave5e",
         "value": {
           "op": "add",
           "value": "2d8[cold]",
@@ -48,11 +48,6 @@
     },
     "core": {
       "overlay": false
-    },
-    "rave5e": {
-      "changeRows": {
-        "0": "system.bonuses.mwak.damage"
-      }
     },
     "automated-conditions-5e": {
       "ac5eChangeRows": {}
