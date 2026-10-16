@@ -1757,12 +1757,13 @@ function initializeConditionPathAutocomplete(app, root, input) {
 	const activateAutocomplete = () => {
 		const effect = app.effect ?? app.document;
 		const actor = getEffectActor(effect);
-		const entries = buildActorPathAutocompleteEntries(actor, { map: true });
+		const nativeOnly = getEditorForm(root)?.elements.filterMode?.value === 'true';
+		const entries = nativeOnly ? new Map() : buildActorPathAutocompleteEntries(actor, { map: true });
+		if (nativeOnly) addPathEntries(entries, actor?.getRollData?.() ?? {}, localize('RAVE5E.Editor.Autocomplete.ActorRollData'));
+		addContextRootAutocompleteEntries(entries, effect, actor, { nativeOnly });
 		if (getEditorForm(root)?.elements.rollAutocomplete?.value === 'true') addRollPathAutocompleteEntries(entries, effect, actor);
 		const prefix = getAutocompletePrefix(input);
-		const normalizedPrefix = prefix.toLowerCase();
-		const values = Array.from(entries.values()).sort((a, b) => a.identifier.localeCompare(b.identifier));
-		const filteredEntries = (prefix ? values.filter((entry) => entry.identifier.toLowerCase().includes(normalizedPrefix)) : values).slice(0, 40);
+		const filteredEntries = getPathNavigationEntries(entries, prefix, { nativeOnly }).slice(0, 40);
 		if (!filteredEntries.length) return autocomplete.dismiss();
 		autocomplete.activate(input, filteredEntries, { prefix });
 		configureAutocompleteMenu(autocomplete, filteredEntries);
@@ -1770,6 +1771,23 @@ function initializeConditionPathAutocomplete(app, root, input) {
 	input.addEventListener('focus', activateAutocomplete);
 	input.addEventListener('input', activateAutocomplete);
 	input.addEventListener('blur', () => window.setTimeout(() => autocomplete.dismiss(), 100));
+}
+
+function getPathNavigationEntries(entries, prefix, { nativeOnly = false } = {}) {
+	const roots = new Set(['effectActor', 'rollingActor', 'opponentActor', 'item', 'sourceItem', 'activity', 'roll', 'sourceScaling', 'ammunition']);
+	const parent = prefix.includes('.') ? prefix.slice(0, prefix.lastIndexOf('.') + 1) : '';
+	const suggestions = new Map();
+	for (const entry of entries.values()) {
+		if (!entry.identifier.toLowerCase().startsWith(prefix.toLowerCase())) continue;
+		if (!nativeOnly && !parent && !roots.has(entry.identifier.split('.')[0])) continue;
+		const segment = entry.identifier.slice(parent.length).split('.')[0];
+		const identifier = `${parent}${segment}`;
+		if (suggestions.has(identifier)) continue;
+		const exact = entries.get(identifier);
+		const branch = Array.from(entries.keys()).some((path) => path.startsWith(`${identifier}.`));
+		suggestions.set(identifier, { ...(exact ?? entry), identifier: branch ? `${identifier}.` : identifier, label: exact?.label ?? identifier });
+	}
+	return Array.from(suggestions.values()).sort((a, b) => a.identifier.localeCompare(b.identifier));
 }
 
 function initializeConditionRowControls(app, root) {
@@ -2216,6 +2234,21 @@ function addRollPathAutocompleteEntries(entries, effect, actor) {
 			addPathEntries(entries, item.getRollData?.({ roll: true })?.roll ?? {}, source, 'roll');
 		} catch (_err) {}
 	}
+}
+
+function addContextRootAutocompleteEntries(entries, effect, actor, { nativeOnly = false } = {}) {
+	const source = localize('RAVE5E.Editor.Autocomplete.ActorRollData');
+	const systemData = effect?.system?.getRuleConditionData?.({}) ?? {};
+	const itemData = getEffectContextItem(effect)?.getRollData?.({ roll: true }) ?? {};
+	for (const [path, label] of [['item', 'Item'], ['sourceItem', 'Source Item'], ['activity', 'Activity'], ['roll', 'Roll'], ['sourceScaling', 'Source Scaling']]) {
+		entries.set(path, { identifier: path, label, source });
+		addPathEntries(entries, systemData[path] ?? itemData[path], source, path);
+	}
+	if (nativeOnly) return;
+	for (const [path, label] of [['effectActor', 'Effect Actor'], ['rollingActor', 'Rolling Actor'], ['opponentActor', 'Opponent Actor'], ['ammunition', 'Ammunition']]) {
+		entries.set(path, { identifier: path, label, source: MODULE_ID, detail: RAVE_HANDLING_LABEL });
+	}
+	addRavePathEntries(entries, actor?.getRollData?.() ?? {}, 'effectActor');
 }
 
 function addNamedRaveAutocompleteEntry(entries, identifier, name) {
