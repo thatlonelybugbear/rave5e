@@ -426,7 +426,8 @@ function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activ
 			if (spec.phase === DAMAGE_CALCULATION_PHASE) continue;
 			if (Boolean(spec.runtimeOnly) !== runtimeOnly) continue;
 			for (const [targetChange, targetActivity] of getEnchantmentChangeTargets(item, preparedChange, activity)) {
-				const rollData = buildContext(actor, { effect, item, activity: targetActivity, ammunition, target });
+				const rollData = buildContext(actor, { effect, item, activity: targetActivity, ammunition, target,
+					rollingActor: runtimeOnly ? actor : undefined, opponentActor: runtimeOnly ? target : undefined });
 				if (preparedChange.conditions?.check(rollData) === false) continue;
 				const matches = !spec.when || evaluateCondition(spec.when, rollData);
 				if (!matches) continue;
@@ -690,7 +691,7 @@ function applyConditionalSaveResistance(config, messageConfig) {
 			if (preparedChange.key !== target || !isRaveChange(preparedChange)) continue;
 			const spec = parseSpec(preparedChange);
 			if (!spec?.runtimeOnly) continue;
-			const rollData = buildContext(actor, { effect, item, activity });
+			const rollData = buildContext(actor, { effect, item, activity, rollingActor: actor, opponentActor: activity?.actor });
 			foundry.utils.setProperty(rollData, 'riderStatuses', riderStatuses);
 			if (spec.when && !evaluateCondition(spec.when, rollData)) continue;
 			applyConditionalAdvantageMode(counts, spec.op, Number(evaluateValue(spec.value, rollData)));
@@ -750,7 +751,7 @@ function patchDnd5eAttackConfig() {
 			}
 		}
 		const attackData = wrapped(...args);
-		const bonus = getActivityBonus(this, config.attackMode, 'attack');
+		const bonus = getActivityBonus(this, config.attackMode, 'attack', getRuntimeTarget(config));
 		if (bonus && Array.isArray(attackData?.parts)) attackData.parts.push(bonus);
 		return attackData;
 	};
@@ -782,7 +783,7 @@ function patchDnd5eDamageConfig() {
 			}
 		}
 		const rollConfig = wrapped(...args);
-		const bonus = getActivityBonus(this, config.attackMode ?? rollConfig?.attackMode, 'damage');
+		const bonus = getActivityBonus(this, config.attackMode ?? rollConfig?.attackMode, 'damage', getRuntimeTarget(config));
 		if (bonus && rollConfig.rolls?.[0]?.parts) rollConfig.rolls[0].parts.push(bonus);
 		return rollConfig;
 	};
@@ -882,7 +883,7 @@ function applyRuntimeDamageModifications(actor, damages, options = {}, context) 
 	}
 }
 
-function getActivityBonus(activity, actionType, bonusType) {
+function getActivityBonus(activity, actionType, bonusType, opponentActor) {
 	const actor = activity.actor;
 	if (!actor) return '';
 	const target = `system.bonuses.${activity.getActionType?.(actionType) ?? actionType ?? activity.type}.${bonusType}`;
@@ -897,7 +898,7 @@ function getActivityBonus(activity, actionType, bonusType) {
 			if (!spec || spec.op !== 'add') continue;
 			if (spec.runtimeOnly) continue;
 			if (!specUsesRuntimeRollContext(spec)) continue;
-			rollData ??= buildContext(actor, { effect, item: activity.item, activity });
+			rollData = buildContext(actor, { effect, item: activity.item, activity, target: opponentActor, rollingActor: actor, opponentActor });
 			if (spec.when && !evaluateCondition(spec.when, rollData)) continue;
 			const value = evaluateValue(spec.value, rollData);
 			if (value && typeof value === 'object') continue;
@@ -981,7 +982,9 @@ function getRuntimeTarget(config) {
 }
 
 function getTargetActor(targets) {
-	return targets.length === 1 ? fromUuidSync(targets[0].uuid, { strict: false }) : null;
+	if (targets.length !== 1) return null;
+	const document = fromUuidSync(targets[0].uuid, { strict: false });
+	return document?.documentName === 'Actor' ? document : document?.actor ?? null;
 }
 
 function getRaveStorageKeyIndex(key) {
@@ -2432,7 +2435,7 @@ function parseSpec(change) {
 }
 
 function specUsesRuntimeRollContext(spec) {
-	return objectHasPathRoot(spec, new Set(['item', 'activity']));
+	return objectHasPathRoot(spec, new Set(['item', 'activity', 'rollingActor', 'opponentActor']));
 }
 
 function objectHasPathRoot(value, roots, depth = 0) {
