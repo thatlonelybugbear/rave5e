@@ -251,7 +251,11 @@ function patchDnd5eItemPrepareFinalAttributes() {
 function applyConditionallyAppliedEnchantments(item, options = {}) {
 	const overrides = {};
 	const changedActivities = new Set();
-	for (const change of getConditionallyAppliedEnchantments(item, options)) {
+	for (const change of Array.from(getConditionallyAppliedEnchantments(item, options)).sort((a, b) => (a.priority ?? 20) - (b.priority ?? 20))) {
+		if (change.key === 'system.damage.types') {
+			Array.from(getDamageTypeEnchantmentChanges(item, change, change.type, change.value));
+			continue;
+		}
 		if (change._rave5eSkipApply) continue;
 		const activityId = change.key.match(/^system\.activities\.([^.]+)\.damage\.parts$/)?.[1];
 		if (options.runtimeOnly && activityId && change.type === 'override') {
@@ -266,8 +270,12 @@ function applyConditionallyAppliedEnchantments(item, options = {}) {
 			if (activity) changedActivities.add(activity);
 			continue;
 		}
-		const applied = change.effect.constructor.applyChange(item, change, { replacementData: buildContext(item.actor, { effect: change.effect, item, activity: options.activity, ammunition: options.ammunition, target: options.target }), modifyTarget: true });
-		Object.assign(overrides, applied);
+		const toggle = change.type === 'toggle' ? resolveToggleChange(item, change, change.value) : null;
+		if (change.type === 'toggle' && !toggle) continue;
+		for (const operation of toggle?.operations ?? [toggle ?? {}]) {
+			const applied = change.effect.constructor.applyChange(item, { ...change, ...operation }, { replacementData: buildContext(item.actor, { effect: change.effect, item, activity: options.activity, ammunition: options.ammunition, target: options.target }), modifyTarget: true });
+			Object.assign(overrides, applied);
+		}
 		const changedActivityId = change.key.match(/^system\.activities\.([^.]+)\./)?.[1];
 		if (changedActivityId) changedActivities.add(item.system.activities?.get(changedActivityId));
 	}
@@ -419,12 +427,13 @@ function* getConditionallyAppliedEnchantments(item, { runtimeOnly = false, activ
 			if (Boolean(spec.runtimeOnly) !== runtimeOnly) continue;
 			for (const [targetChange, targetActivity] of getEnchantmentChangeTargets(item, preparedChange, activity)) {
 				const rollData = buildContext(actor, { effect, item, activity: targetActivity, ammunition, target });
+				if (preparedChange.conditions?.check(rollData) === false) continue;
 				const matches = !spec.when || evaluateCondition(spec.when, rollData);
 				if (!matches) continue;
 				let value = evaluateValue(spec.value, rollData);
 				if (value === undefined) continue;
 				if (targetChange.key === 'system.damage.types') {
-					yield* getDamageTypeEnchantmentChanges(item, targetChange, spec.op, value);
+					yield { ...targetChange, type: spec.op, value };
 					continue;
 				}
 				const normalized = normalizeConditionallyAppliedEnchantmentChange(targetChange.key, spec.op, value, targetActivity);
@@ -489,6 +498,10 @@ function applyDamageTypes(current, op, values) {
 		if (op === 'add') result.add(value);
 		else if (op === 'subtract') result.delete(value);
 		else if (op === 'override') result.add(value);
+		else if (op === 'toggle') {
+			if (result.has(value)) result.delete(value);
+			else result.add(value);
+		}
 	}
 	if (foundry.utils.getType(current) === 'Set') {
 		current.clear();
@@ -2411,6 +2424,7 @@ function parseSpec(change) {
 	}
 	if (!isObject(spec)) return warn(change, 'value must be a JSON object');
 	if (!OPS.has(spec.op)) return warn(change, `unsupported op "${spec.op}"`);
+	if (change.key === 'system.damage.types' && !['add', 'subtract', 'override', 'toggle'].includes(spec.op)) return warn(change, `unsupported damage types op "${spec.op}"`);
 	if (spec.base !== undefined && typeof spec.base !== 'boolean') return warn(change, 'base must be a boolean');
 	if (spec.when && !Array.isArray(spec.when) && !isObject(spec.when)) return warn(change, 'when must be an object or array');
 	if (spec.when) spec = { ...spec, when: normalizeDnd5eFilter(spec.when) };
