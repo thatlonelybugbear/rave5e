@@ -2496,7 +2496,7 @@ function pathExists(data, path) {
 	return readPath(data, path) !== undefined;
 }
 
-function buildContext(actor, { replacementData, effect, item, activity, ammunition, target } = {}) {
+function buildContext(actor, { replacementData, effect, item, activity, ammunition, target, rollingActor, opponentActor } = {}) {
 	const data = replacementData ?? activity?.getRollData?.() ?? item?.getRollData?.() ?? actor.getRollData();
 	actorContexts.set(data, actor);
 	foundry.utils.setProperty(data, 'flags', actor.flags ?? {});
@@ -2506,7 +2506,26 @@ function buildContext(actor, { replacementData, effect, item, activity, ammuniti
 	addTargetContext(data, target);
 	addActorEffectsContext(data, actor);
 	defineLazyActorRollDataViews(data, actor);
+	const sourceData = effect?.system?.getRuleConditionData?.({}) ?? {};
+	for (const path of ['sourceItem', 'sourceScaling']) {
+		if (sourceData[path] !== undefined) data[path] = sourceData[path];
+	}
+	const effectActor = getEffectActor(effect) ?? actor;
+	addActorRootContext(data, 'effectActor', effectActor);
+	// Roll integrations supply these roles explicitly; preparation has no rolling actor.
+	addActorRootContext(data, 'rollingActor', rollingActor);
+	addActorRootContext(data, 'opponentActor', opponentActor);
 	return data;
+}
+
+function addActorRootContext(data, path, actor) {
+	if (!actor) return;
+	const actorData = actor.getRollData();
+	Object.assign(actorData, { id: actor.id, uuid: actor.uuid, name: actor.name, type: actor.type, flags: actor.flags ?? {} });
+	actorContexts.set(actorData, actor);
+	addActorEffectsContext(actorData, actor);
+	defineLazyActorRollDataViews(actorData, actor);
+	data[path] = actorData;
 }
 
 function addDocumentContext(data, path, document) {
