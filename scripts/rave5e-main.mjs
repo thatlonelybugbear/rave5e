@@ -717,14 +717,14 @@ function getOriginatingUsageMessage(config, messageConfig) {
 
 function applyConditionalAdvantageMode(counts, op, value) {
 	if (![1, 0, -1].includes(value)) return;
-	if (op === 'add') {
-		if (value === 1) counts.advantages++;
-		else if (value === -1) counts.disadvantages++;
+	if (op === 'add' || op === 'subtract') {
+		if (value === 1) counts.advantages += op === 'add' ? 1 : -1;
+		else if (value === -1) counts.disadvantages += op === 'add' ? 1 : -1;
 	} else if (op === 'override') counts.override = value;
-	else if (op === 'upgrade') {
+	else if (op === 'upgrade' && value !== -1) {
 		counts.suppressDisadvantages = true;
 		if (value === 1) counts.advantages++;
-	} else if (op === 'downgrade') {
+	} else if (op === 'downgrade' && value !== 1) {
 		counts.suppressAdvantages = true;
 		if (value === -1) counts.disadvantages++;
 	}
