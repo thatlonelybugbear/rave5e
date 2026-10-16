@@ -1790,7 +1790,7 @@ function initializeConditionPathAutocomplete(app, root, input) {
 }
 
 function getPathNavigationEntries(entries, prefix, { nativeOnly = false } = {}) {
-	const roots = new Set(['effectActor', 'rollingActor', 'opponentActor', 'item', 'sourceItem', 'activity', 'roll', 'sourceScaling', 'ammunition']);
+	const roots = new Set(['effectActor', 'nonEffectActor', 'rollingActor', 'opponentActor', 'item', 'sourceItem', 'activity', 'roll', 'sourceScaling', 'ammunition']);
 	const parent = prefix.includes('.') ? prefix.slice(0, prefix.lastIndexOf('.') + 1) : '';
 	const suggestions = new Map();
 	for (const entry of entries.values()) {
@@ -2261,7 +2261,7 @@ function addContextRootAutocompleteEntries(entries, effect, actor, { nativeOnly 
 		addPathEntries(entries, systemData[path] ?? itemData[path], source, path);
 	}
 	if (nativeOnly) return;
-	for (const [path, label] of [['effectActor', 'Effect Actor'], ['rollingActor', 'Rolling Actor'], ['opponentActor', 'Opponent Actor'], ['ammunition', 'Ammunition']]) {
+	for (const [path, label] of [['effectActor', 'Effect Actor'], ['nonEffectActor', 'Non-Effect Actor'], ['rollingActor', 'Rolling Actor'], ['opponentActor', 'Opponent Actor'], ['ammunition', 'Ammunition']]) {
 		entries.set(path, { identifier: path, label, source: MODULE_ID, detail: RAVE_HANDLING_LABEL });
 	}
 	addRavePathEntries(entries, actor?.getRollData?.() ?? {}, 'effectActor');
@@ -2435,7 +2435,7 @@ function parseSpec(change) {
 }
 
 function specUsesRuntimeRollContext(spec) {
-	return objectHasPathRoot(spec, new Set(['item', 'activity', 'rollingActor', 'opponentActor']));
+	return objectHasPathRoot(spec, new Set(['item', 'activity', 'rollingActor', 'opponentActor', 'nonEffectActor']));
 }
 
 function objectHasPathRoot(value, roots, depth = 0) {
@@ -2565,7 +2565,15 @@ function buildContext(actor, { replacementData, effect, item, activity, ammuniti
 	// Roll integrations supply these roles explicitly; preparation has no rolling actor.
 	addActorRootContext(data, 'rollingActor', rollingActor);
 	addActorRootContext(data, 'opponentActor', opponentActor);
+	addActorRootContext(data, 'nonEffectActor', getNonEffectActor(effectActor, rollingActor, opponentActor));
 	return data;
+}
+
+function getNonEffectActor(effectActor, rollingActor, opponentActor) {
+	const sameActor = (a, b) => !!a && !!b && (a === b || (!!a.uuid && a.uuid === b.uuid));
+	if (!rollingActor || !opponentActor || sameActor(rollingActor, opponentActor)) return;
+	if (sameActor(effectActor, rollingActor)) return opponentActor;
+	if (sameActor(effectActor, opponentActor)) return rollingActor;
 }
 
 function addActorRootContext(data, path, actor) {
