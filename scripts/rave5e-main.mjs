@@ -2350,7 +2350,7 @@ function applyConditionalChange(actor, change, { field, replacementData, modifyT
 	}
 
 	const isFormulaField = field instanceof game.dnd5e.dataModels.fields.FormulaField;
-	const value = isFormulaField && typeof spec.value === 'string' ? spec.value : evaluateValue(spec.value, rollData);
+	const value = isFormulaField ? evaluateFormulaFieldValue(spec.value, actor, rollData) : evaluateValue(spec.value, rollData);
 	if (value === undefined) return;
 	if (isActivityBonusKey(change.key) && value && typeof value === 'object') return warn(change, 'activity bonus values must resolve to a number or formula string');
 
@@ -2372,6 +2372,19 @@ function applyConditionalChange(actor, change, { field, replacementData, modifyT
 	};
 
 	return applyChange(actor, applied, { replacementData: rollData, modifyTarget });
+}
+
+function evaluateFormulaFieldValue(expression, actor, data) {
+	if (typeof expression === 'string') return expression;
+	const path = expression?.path;
+	const itemId = typeof path === 'string' ? path.match(/^items\.([^.]+)\.uses\.value$/)?.[1] : null;
+	const uses = itemId ? actor.items?.get(itemId)?.system?.uses : null;
+	// Item use formulas are prepared after actor AC; retain actor references until AC evaluates them.
+	if (typeof uses?.max === 'string' && !Number.isFinite(Number(uses.max))) {
+		const spent = Number(uses.spent ?? 0);
+		if (Number.isFinite(spent)) return `max(0, min((${uses.max}), (${uses.max}) - (${spent})))`;
+	}
+	return evaluateValue(expression, data);
 }
 
 function resolveToggleChange(actor, change, value) {
