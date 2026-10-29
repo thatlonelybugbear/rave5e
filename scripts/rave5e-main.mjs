@@ -6,6 +6,7 @@ import {
 	isValidDnd5eFilter,
 	normalizeDnd5eFilter,
 } from './rave5e-conditionFilter.mjs';
+import { CRITICAL_THRESHOLD_TYPE, registerCriticalThresholdRule } from './native/critical-threshold.mjs';
 
 const MODULE_ID = 'rave5e';
 const CHANGE_TYPE = 'rave5e';
@@ -92,6 +93,7 @@ Hooks.once('init', () => {
 	CONDITION_GROUP_OPERATORS = getDnd5eGroupOperators().filter((operator) => operator !== 'NOT');
 	registerChangeType();
 	registerSettings();
+	registerCriticalThresholdRule();
 	game.modules.get(MODULE_ID).api = { migrateCompendiums };
 	registerDnd5eEffectChangeConfigHook();
 	registerDnd5eActiveEffectSheetHook();
@@ -1218,7 +1220,8 @@ function refreshConditionalButtons(app, root) {
 		const row = findChangeRow(valueInput);
 		if (!row) continue;
 		const existingButton = row.querySelector('.rave5e-effect-value-editor-button');
-		if (!isConditionalRow(row, valueInput)) {
+		const criticalThreshold = findTypeInput(row, valueInput)?.value === CRITICAL_THRESHOLD_TYPE;
+		if (!isConditionalRow(row, valueInput) && !criticalThreshold) {
 			existingButton?.remove();
 			cleanupValueEditorWrapper(valueInput);
 			continue;
@@ -1243,6 +1246,11 @@ function addEditorButton({ app, row, valueInput }) {
 	button.setAttribute('aria-label', localize('RAVE5E.Editor.Title'));
 	button.addEventListener('click', (event) => {
 		event.preventDefault();
+		if (findTypeInput(row, valueInput)?.value === CRITICAL_THRESHOLD_TYPE) {
+			const input = valueInput.closest('form')?.querySelector('filters-input[name="conditions"]');
+			if (input) openDnd5eConditionFilterEditor({ app, input });
+			return;
+		}
 		const effect = app.effect ?? app.document;
 		const changeId = app.options?.changeId;
 		ConditionalEditorApp.open({ activeEffectApp: app, effect, changeId, changeIndex: getChangeIndex(row, valueInput, app), valueInput, keyInput });

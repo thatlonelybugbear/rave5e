@@ -1,5 +1,7 @@
 {
   "RAVE5E.ChangeTypes.conditional": "Rave 5e",
+  "RAVE5E.ChangeTypes.criticalThreshold": "Critical Threshold Adjustment (RAVE)",
+  "RAVE5E.Editor.Rules.criticalThresholdHint": "Enter a signed integer added to the resolved attack critical threshold. Positive values raise the required roll; negative values lower it. Change Conditions use native attack roll data.",
   "RAVE5E.ChangeValue": "Condition JSON",
   "RAVE5E.LinksMenu.DiscordMessage": "Enter the Den",
   "RAVE5E.LinksMenu.GitHubMessage": "GitHub Links",
